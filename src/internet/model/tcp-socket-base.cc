@@ -2925,7 +2925,10 @@ TcpSocketBase::SetupEndpoint()
         return -1;
     }
     NS_LOG_LOGIC("Route exists");
-    m_endPoint->SetLocalAddress(route->GetSource());
+    if (m_endPoint->GetLocalAddress() == Ipv4Address::GetAny())
+    {
+        m_endPoint->SetLocalAddress(route->GetSource());
+    }
     return 0;
 }
 

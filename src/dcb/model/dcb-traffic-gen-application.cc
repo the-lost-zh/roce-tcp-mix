@@ -361,7 +361,12 @@ DcbTrafficGenApplication::GetTypeId()
                           "The type of flow",
                           StringValue(""),
                           MakeStringAccessor(&DcbTrafficGenApplication::SetFlowType),
-                          MakeStringChecker());
+                          MakeStringChecker())
+            .AddAttribute("ConcurrentFlows",
+                          "Number of concurrent flows to launch for SendOnce / SendTo",
+                          UintegerValue(1),
+                          MakeUintegerAccessor(&DcbTrafficGenApplication::m_concurrentFlows),
+                          MakeUintegerChecker<uint32_t>(1));
     return tid;
 }
 
@@ -666,12 +671,16 @@ DcbTrafficGenApplication::GenerateTraffic()
         break;
     }
     case TrafficPattern::SEND_ONCE:
-        // Schedule only once
-        ScheduleNextFlow(Simulator::Now());
+        for (uint32_t f = 0; f < std::max<uint32_t>(1, m_concurrentFlows); ++f)
+        {
+            ScheduleNextFlow(Simulator::Now() + m_incastInterval * f);
+        }
         break;
     case TrafficPattern::SEND_TO:
-        // Schedule only once, and set terminate time
-        ScheduleNextFlow(Simulator::Now());
+        for (uint32_t f = 0; f < std::max<uint32_t>(1, m_concurrentFlows); ++f)
+        {
+            ScheduleNextFlow(Simulator::Now() + m_incastInterval * f);
+        }
         ScheduleTerminate();
         break;
     case TrafficPattern::FIXED_SIZE:
@@ -928,16 +937,17 @@ DcbTrafficGenApplication::ScheduleNextFlow(const Time& startTime)
 void
 DcbTrafficGenApplication::ScheduleTerminate()
 {
-    // get the socket from m_flows, which should only have one element
-    Ptr<Socket> socket = m_flows.begin()->first;
-    // Check if the socket is a RoCEv2Socket
-    Ptr<RoCEv2Socket> roceSocket = DynamicCast<RoCEv2Socket>(socket);
-    if (roceSocket == nullptr)
+    for (auto& [socket, _] : m_flows)
     {
-        NS_FATAL_ERROR("The socket should be a RoCEv2Socket");
+        Ptr<RoCEv2Socket> roceSocket = DynamicCast<RoCEv2Socket>(socket);
+        if (roceSocket == nullptr)
+        {
+            NS_FATAL_ERROR("The socket should be a RoCEv2Socket");
+        }
+        Simulator::Schedule(m_terminateTime - Simulator::Now(),
+                            &RoCEv2Socket::Terminate,
+                            roceSocket);
     }
-    // Shedule the terminate event
-    Simulator::Schedule(m_terminateTime - Simulator::Now(), &RoCEv2Socket::Terminate, roceSocket);
 }
 
 void

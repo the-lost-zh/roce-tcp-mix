@@ -489,6 +489,7 @@ class RoCEv2Socket : public UdpBasedSocket
     void BindToNetDevice(Ptr<NetDevice> netdevice) override;
 
     int BindToLocalPort(uint32_t port);
+    void SetPeerQp(uint32_t dstQp);
 
     void SetStopTime(Time stopTime); // for RoCEv2 Congestion
 

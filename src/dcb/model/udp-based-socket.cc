@@ -316,6 +316,10 @@ UdpBasedSocket::DoSend(Ptr<Packet> p)
             if (route != nullptr)
             {
                 NS_LOG_LOGIC("Route exists");
+                if (m_hasCustomLocalVip)
+                {
+                    route->SetSource(m_localAddress);
+                }
 
                 // Here we try to route subnet-directed broadcasts
                 uint32_t outputIfIndex = ipv4->GetInterfaceForDevice(route->GetOutputDevice());
@@ -561,6 +565,14 @@ UdpBasedSocket::SetLocalAddress(Ipv4Address local)
 {
     NS_LOG_FUNCTION(this);
     m_localAddress = local;
+}
+
+void
+UdpBasedSocket::SetCustomLocalVip(Ipv4Address vip)
+{
+    NS_LOG_FUNCTION(this << vip);
+    m_localAddress = vip;
+    m_hasCustomLocalVip = (vip != Ipv4Address::GetZero());
 }
 
 Ipv4Address

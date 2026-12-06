@@ -1,0 +1,242 @@
+/*
+ * ByteDance Jakiro (SIGCOMM '25) - Per-VM Jakiro vNIC Instance & Statistics
+ */
+
+#include "jakiro-vnic.h"
+
+#include <algorithm>
+
+namespace ns3
+{
+
+namespace
+{
+constexpr int64_t SCALE_SHIFT = 10; // * 1024
+constexpr int64_t DEFAULT_TX_SHAPER_BURST_BYTES = 65536; // 64 KiB
+} // namespace
+
+JakiroVnic::JakiroVnic(const JakiroVnicConfig& cfg)
+    : m_txRcft(cfg.rcftCapacity, cfg.rcQpQuota, cfg.rcftAgingTimeoutNs),
+      m_rxRcft(cfg.rcftCapacity, cfg.rcQpQuota, cfg.rcftAgingTimeoutNs),
+      m_cfg(cfg)
+{
+    m_dhtbMeter.SetMode(cfg.meterMode);
+    m_dhtbMeter.SetMarkEcnForTcp(cfg.markEcnForTcp);
+    UpdateBandwidthAndWeights(cfg.bwCeilingBps, cfg.roceWeight, cfg.tcpWeight);
+    SetTxShaperBps(cfg.txShaperBps);
+}
+
+void
+JakiroVnic::UpdateBandwidthAndWeights(uint64_t bwCeilingBps, double roceWeight, double tcpWeight)
+{
+    m_cfg.bwCeilingBps = bwCeilingBps;
+    double sum = roceWeight + tcpWeight;
+    if (sum > 0.0)
+    {
+        m_cfg.roceWeight = roceWeight / sum;
+        m_cfg.tcpWeight = tcpWeight / sum;
+    }
+    else
+    {
+        m_cfg.roceWeight = 0.5;
+        m_cfg.tcpWeight = 0.5;
+    }
+    m_dhtbMeter.Configure(m_cfg.bwCeilingBps,
+                          m_cfg.roceWeight,
+                          m_cfg.tcpWeight,
+                          m_cfg.rootBurstBytes,
+                          m_cfg.minLeafBurstBytes);
+}
+
+void
+JakiroVnic::SetTxShaperBps(uint64_t txShaperBps)
+{
+    m_cfg.txShaperBps = txShaperBps;
+    m_txShaperBurstScaled = DEFAULT_TX_SHAPER_BURST_BYTES << SCALE_SHIFT;
+    m_txShaperTokensScaled = m_txShaperBurstScaled;
+}
+
+void
+JakiroVnic::SetRcQpQuota(uint32_t quota)
+{
+    m_cfg.rcQpQuota = quota;
+    m_txRcft.SetQuota(quota);
+    m_rxRcft.SetQuota(quota);
+}
+
+bool
+JakiroVnic::CheckTxShaper(uint32_t wireBytes, uint64_t nowNs)
+{
+    if (m_cfg.txShaperBps == 0)
+    {
+        return true;
+    }
+    if (m_txShaperLastNs == 0)
+    {
+        m_txShaperLastNs = nowNs;
+    }
+    else if (nowNs > m_txShaperLastNs)
+    {
+        uint64_t deltaNs = nowNs - m_txShaperLastNs;
+        m_txShaperLastNs = nowNs;
+        // tokens += (rateBps * deltaNs / 8e9) * 1024 = rateBps * deltaNs * 128 / 1e9
+        __int128 addScaled =
+            (static_cast<__int128>(m_cfg.txShaperBps) * static_cast<__int128>(deltaNs) * 128) /
+            1000000000LL;
+        int64_t nextTok = m_txShaperTokensScaled +
+                          static_cast<int64_t>(
+                              std::min<__int128>(addScaled, m_txShaperBurstScaled * 2));
+        m_txShaperTokensScaled = std::min<int64_t>(m_txShaperBurstScaled, nextTok);
+    }
+
+    int64_t costScaled = static_cast<int64_t>(wireBytes) << SCALE_SHIFT;
+    if (m_txShaperTokensScaled < costScaled)
+    {
+        m_stats.txShaperDropPkts++;
+        return false;
+    }
+    m_txShaperTokensScaled -= costScaled;
+    return true;
+}
+
+DhtbDecision
+JakiroVnic::MeterRxPacket(const JakiroPktMeta& meta, uint64_t nowNs)
+{
+    DhtbDecision dec = m_dhtbMeter.MeterPacket(meta, nowNs);
+    if (dec == DhtbDecision::DROP)
+    {
+        m_stats.qosDropPkts++;
+    }
+    else if (dec == DhtbDecision::MARK_ECN)
+    {
+        m_stats.qosEcnMarkPkts++;
+    }
+    else
+    {
+        m_stats.qosPassPkts++;
+    }
+    return dec;
+}
+
+RcftResult
+JakiroVnic::CheckRcft(const JakiroPktMeta& meta, uint8_t dir, bool enforceQuota, uint64_t nowNs)
+{
+    RcftKey key{};
+    if (dir == 0)
+    {
+        key.localVip = meta.srcVip;
+        key.remoteVip = meta.dstVip;
+    }
+    else
+    {
+        key.localVip = meta.dstVip;
+        key.remoteVip = meta.srcVip;
+    }
+    key.dQpn = meta.dstQpn & 0x00FFFFFFu;
+    key.vnicId = m_cfg.vnicId;
+    key.dir = dir;
+    key.rsvd = 0;
+
+    RcftTable& tbl = (dir == 0) ? m_txRcft : m_rxRcft;
+    tbl.SetQuota(enforceQuota ? m_cfg.rcQpQuota : 0xFFFFFFFFu);
+
+    uint64_t aged = 0;
+    RcftResult res = tbl.ProcessPacket(key, meta.wireBytes, nowNs, aged);
+    if (enforceQuota)
+    {
+        m_stats.rcftAgedEvictions += aged;
+        if (res == RcftResult::HIT)
+        {
+            m_stats.rcftHits++;
+        }
+        else if (res == RcftResult::MISS_INSERTED)
+        {
+            m_stats.rcftMisses++;
+        }
+        else
+        {
+            m_stats.rcftQuotaDrops++;
+        }
+    }
+    return res;
+}
+
+uint64_t
+JakiroVnic::EvictExpiredRcft(uint64_t nowNs)
+{
+    uint64_t ev = m_txRcft.EvictExpired(nowNs) + m_rxRcft.EvictExpired(nowNs);
+    m_stats.rcftAgedEvictions += ev;
+    return ev;
+}
+
+uint32_t
+JakiroVnic::GetActiveRcQpCount() const
+{
+    return std::max<uint32_t>(m_txRcft.GetActiveCount(), m_rxRcft.GetActiveCount());
+}
+
+void
+JakiroVnic::RecordTxPacket(const JakiroPktMeta& meta)
+{
+    if (meta.streamClass == JakiroStreamClass::ROCEV2)
+    {
+        m_stats.roceTxPkts++;
+        m_stats.roceTxBytes += meta.wireBytes;
+        m_winRoceTxBytes += meta.wireBytes;
+    }
+    else if (meta.streamClass == JakiroStreamClass::TCP)
+    {
+        m_stats.tcpTxPkts++;
+        m_stats.tcpTxBytes += meta.wireBytes;
+        m_winTcpTxBytes += meta.wireBytes;
+    }
+    else
+    {
+        m_stats.otherTxPkts++;
+    }
+}
+
+void
+JakiroVnic::RecordRxPacket(const JakiroPktMeta& meta)
+{
+    if (meta.streamClass == JakiroStreamClass::ROCEV2)
+    {
+        m_stats.roceRxPkts++;
+        m_stats.roceRxBytes += meta.wireBytes;
+        m_winRoceRxBytes += meta.wireBytes;
+    }
+    else if (meta.streamClass == JakiroStreamClass::TCP)
+    {
+        m_stats.tcpRxPkts++;
+        m_stats.tcpRxBytes += meta.wireBytes;
+        m_winTcpRxBytes += meta.wireBytes;
+    }
+    else
+    {
+        m_stats.otherRxPkts++;
+    }
+}
+
+void
+JakiroVnic::SampleThroughputWindow(uint64_t nowNs, uint64_t windowNs)
+{
+    if (windowNs == 0)
+    {
+        return;
+    }
+    const double scale = 8.0e9 / static_cast<double>(windowNs);
+    JakiroThroughputSample s;
+    s.timeNs = nowNs;
+    s.roceTxBps = static_cast<double>(m_winRoceTxBytes) * scale;
+    s.roceRxBps = static_cast<double>(m_winRoceRxBytes) * scale;
+    s.tcpTxBps = static_cast<double>(m_winTcpTxBytes) * scale;
+    s.tcpRxBps = static_cast<double>(m_winTcpRxBytes) * scale;
+    m_samples.push_back(s);
+
+    m_winRoceTxBytes = 0;
+    m_winRoceRxBytes = 0;
+    m_winTcpTxBytes = 0;
+    m_winTcpRxBytes = 0;
+}
+
+} // namespace ns3

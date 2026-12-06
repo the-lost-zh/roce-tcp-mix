@@ -18,6 +18,7 @@
 #include "dcb-base-application.h"
 
 #include "dcb-net-device.h"
+#include "jakiro-traffic-control.h"
 #include "rocev2-dcqcn.h"
 #include "rocev2-l4-protocol.h"
 #include "rocev2-socket.h"
@@ -83,6 +84,11 @@ DcbBaseApplication::GetTypeId()
                           BooleanValue(true),
                           MakeBooleanAccessor(&DcbTrafficGenApplication::m_enableSend),
                           MakeBooleanChecker())
+            .AddAttribute("ReceiveEnabled",
+                          "Enable receiving listener socket",
+                          BooleanValue(true),
+                          MakeBooleanAccessor(&DcbBaseApplication::m_enableReceive),
+                          MakeBooleanChecker())
             .AddTraceSource("FlowComplete",
                             "Trace when a flow completes.",
                             MakeTraceSourceAccessor(&DcbBaseApplication::m_flowCompleteTrace),
@@ -96,7 +102,32 @@ DcbBaseApplication::GetTypeId()
                           "The priority of the recv",
                           UintegerValue(0),
                           MakeUintegerAccessor(&DcbTrafficGenApplication::m_recvPriority),
-                          MakeUintegerChecker<uint8_t>());
+                          MakeUintegerChecker<uint8_t>())
+            .AddAttribute("LocalVip",
+                          "Optional Jakiro tenant local VIP address",
+                          Ipv4AddressValue(Ipv4Address::GetZero()),
+                          MakeIpv4AddressAccessor(&DcbBaseApplication::m_localVip),
+                          MakeIpv4AddressChecker())
+            .AddAttribute("DestVip",
+                          "Optional Jakiro tenant destination VIP address",
+                          Ipv4AddressValue(Ipv4Address::GetZero()),
+                          MakeIpv4AddressAccessor(&DcbBaseApplication::m_destVip),
+                          MakeIpv4AddressChecker())
+            .AddAttribute("TcpDstPort",
+                          "TCP listen and destination port",
+                          UintegerValue(200),
+                          MakeUintegerAccessor(&DcbBaseApplication::m_tcpDstPort),
+                          MakeUintegerChecker<uint16_t>())
+            .AddAttribute("CustomMss",
+                          "Optional custom MSS in bytes (0 keeps default 1000)",
+                          UintegerValue(0),
+                          MakeUintegerAccessor(&DcbBaseApplication::m_customMss),
+                          MakeUintegerChecker<uint32_t>())
+            .AddAttribute("UniqueDstQp",
+                          "Allocate unique responder dQPN per RC QP (Jakiro Eq. 1)",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&DcbBaseApplication::m_uniqueDstQp),
+                          MakeBooleanChecker());
     return tid;
 }
 
@@ -232,6 +263,11 @@ DcbBaseApplication::SetupReceiverSocket()
     {
         // Check if a receiver socket has been created
         Ptr<RoCEv2L4Protocol> roceL4 = GetNode()->GetObject<RoCEv2L4Protocol>();
+        Ptr<JakiroTrafficControl> jakiroTc = GetNode()->GetObject<JakiroTrafficControl>();
+        if (roceL4 && jakiroTc && jakiroTc->GetConfigFlags().enabled)
+        {
+            roceL4->SetAcceptDynamicDstQp(true);
+        }
         if (!roceL4->CheckLocalPortExist(RoCEv2L4Protocol::DefaultServicePort()))
         {
             // crate a special socket to act as the receiver
@@ -251,8 +287,16 @@ DcbBaseApplication::SetupReceiverSocket()
     else if (m_protoGroup == ProtocolGroup::TCP)
     {
         m_receiverSocket = Socket::CreateSocket(GetNode(), m_socketTid);
-        if (m_receiverSocket->Bind(InetSocketAddress(Ipv4Address::GetAny(), 200)) == -1)
+        Ipv4Address bindIp =
+            (m_localVip != Ipv4Address::GetZero()) ? m_localVip : Ipv4Address::GetAny();
+        if (m_receiverSocket->Bind(InetSocketAddress(bindIp, m_tcpDstPort)) == -1)
         {
+            if (m_enableSend)
+            {
+                // Another application on the same (VIP, port) already bound the listener
+                m_receiverSocket = nullptr;
+                return;
+            }
             NS_FATAL_ERROR("Failed to bind TCP socket");
         }
         m_receiverSocket->Listen();
@@ -308,11 +352,16 @@ DcbBaseApplication::NodeIndexToAddr(uint32_t destNode) const
         NS_FATAL_ERROR("UDP port has not been chosen");
         break;
     case ProtocolGroup::TCP:
-        portNum = 200; // FIXME not raw
+        portNum = m_tcpDstPort;
         break;
     case ProtocolGroup::RoCEv2:
         portNum = RoCEv2L4Protocol::DefaultServicePort();
         break;
+    }
+
+    if (m_destVip != Ipv4Address::GetZero())
+    {
+        return InetSocketAddress(m_destVip, portNum);
     }
 
     // 0 interface is LoopbackNetDevice
@@ -341,7 +390,15 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
     socket->SetIpTos(priority << 2);
     // bool isRoce = false;
 
-    int ret = socket->Bind();
+    int ret = -1;
+    if (m_protoGroup == ProtocolGroup::TCP && m_localVip != Ipv4Address::GetZero())
+    {
+        ret = socket->Bind(InetSocketAddress(m_localVip, 0));
+    }
+    else
+    {
+        ret = socket->Bind();
+    }
     if (ret == -1)
     {
         NS_FATAL_ERROR("Failed to bind socket");
@@ -352,6 +409,67 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
     {
         Ptr<RoCEv2Socket> roceV2Socket = DynamicCast<RoCEv2Socket>(socket);
         NS_ASSERT(roceV2Socket);
+
+        Ptr<JakiroTrafficControl> localJakiroTc = GetNode()->GetObject<JakiroTrafficControl>();
+        bool useDynamicDqpn =
+            m_uniqueDstQp ||
+            (localJakiroTc && localJakiroTc->GetConfigFlags().enabled &&
+             (localJakiroTc->GetConfigFlags().enableM3Rcft ||
+              localJakiroTc->GetConfigFlags().enableM4SgNft ||
+              localJakiroTc->IsQpcCacheModelEnabled()));
+        if (useDynamicDqpn && m_topology != nullptr)
+        {
+            Ipv4Address targetIp = destAddr.GetIpv4();
+            Ptr<Node> peerNode = nullptr;
+            for (uint32_t nIdx = 0; nIdx < m_topology->GetNNodes(); ++nIdx)
+            {
+                if (!m_topology->IsHost(nIdx))
+                {
+                    continue;
+                }
+                Ptr<Ipv4> pIpv4 = m_topology->GetNode(nIdx).nodePtr->GetObject<Ipv4>();
+                for (uint32_t ifIdx = 1; ifIdx < pIpv4->GetNInterfaces(); ++ifIdx)
+                {
+                    for (uint32_t aIdx = 0; aIdx < pIpv4->GetNAddresses(ifIdx); ++aIdx)
+                    {
+                        if (pIpv4->GetAddress(ifIdx, aIdx).GetLocal() == targetIp)
+                        {
+                            peerNode = m_topology->GetNode(nIdx).nodePtr;
+                            break;
+                        }
+                    }
+                    if (peerNode)
+                    {
+                        break;
+                    }
+                }
+                if (peerNode)
+                {
+                    break;
+                }
+            }
+            if (peerNode)
+            {
+                Ptr<RoCEv2L4Protocol> peerRoce = peerNode->GetObject<RoCEv2L4Protocol>();
+                if (!peerRoce)
+                {
+                    Ptr<UdpBasedSocketFactory> sf = peerNode->GetObject<UdpBasedSocketFactory>();
+                    if (sf && peerNode->GetNDevices() > 1)
+                    {
+                        sf->AddUdpBasedProtocol(peerNode,
+                                                peerNode->GetDevice(1),
+                                                RoCEv2L4Protocol::GetTypeId());
+                        peerRoce = peerNode->GetObject<RoCEv2L4Protocol>();
+                    }
+                }
+                if (peerRoce)
+                {
+                    peerRoce->SetAcceptDynamicDstQp(true);
+                    roceV2Socket->SetPeerQp(peerRoce->AllocateResponderQp());
+                }
+            }
+        }
+
         srcPort = roceV2Socket->GetSrcPort();
         dstPort = roceV2Socket->GetDstPort();
     }
@@ -368,6 +486,14 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
     uint32_t outDevIdx = m_topology->GetOutDevIdx(GetNode(), destAddr.GetIpv4(), srcPort, dstPort);
     Ptr<NetDevice> outDev = GetNode()->GetDevice(outDevIdx);
     socket->BindToNetDevice(outDev);
+    if (m_protoGroup == ProtocolGroup::RoCEv2 && m_localVip != Ipv4Address::GetZero())
+    {
+        Ptr<UdpBasedSocket> ubs = DynamicCast<UdpBasedSocket>(socket);
+        if (ubs)
+        {
+            ubs->SetCustomLocalVip(m_localVip);
+        }
+    }
 
     if (m_ecnEnabled)
     {
@@ -407,18 +533,21 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
                 ackHeaderSize += roceSocket->GetCcOps()
                                      ->GetExtraAckSize(); // ack may be added by congestion control
 
-                roceSocket->GetSocketState()->SetPacketSize(MSS + m_dataHeaderSize);
-                roceSocket->GetSocketState()->SetMss(MSS);
+                const uint32_t effMss = (m_customMss > 0) ? m_customMss : static_cast<uint32_t>(MSS);
+                roceSocket->GetSocketState()->SetPacketSize(effMss + m_dataHeaderSize);
+                roceSocket->GetSocketState()->SetMss(effMss);
                 // ack size should be at least 64B
                 uint32_t ackPayload = ackHeaderSize < 64 ? (64 - ackHeaderSize) : 0;
 
                 Ipv4Address srcIpAddr =
-                    m_topology->GetInterfaceOfNode(m_nodeIndex, outDevIdx).GetAddress();
+                    (m_localVip != Ipv4Address::GetZero())
+                        ? m_localVip
+                        : m_topology->GetInterfaceOfNode(m_nodeIndex, outDevIdx).GetAddress();
                 Ipv4Address destIpAddr = destAddr.GetIpv4();
 
                 roceSocket->SetBaseRttNOneWayDelay(m_topology->GetHops(srcIpAddr, destIpAddr),
                                                    m_topology->GetDelay(srcIpAddr, destIpAddr),
-                                                   MSS + m_headerSize,
+                                                   effMss + m_headerSize,
                                                    ackPayload + ackHeaderSize);
                 // Should not call SetReady here as the flow may not start now
             }
@@ -462,9 +591,10 @@ DcbBaseApplication::SendNextPacketWithTags(Flow* flow, std::vector<std::shared_p
         return;
     }
 
+    const uint64_t effMss = (m_customMss > 0) ? m_customMss : MSS;
     while (flow->remainBytes != 0)
     {
-        const uint32_t packetSize = std::min(flow->remainBytes, MSS);
+        const uint32_t packetSize = std::min(flow->remainBytes, effMss);
         Ptr<Packet> packet = Create<Packet>(packetSize);
         // Add tags to the packet
         for (auto tag : tags)
@@ -752,27 +882,34 @@ DcbBaseApplication::Stats::CollectAndCheck(std::map<Ptr<Socket>, Flow*> flows)
         }
         else if (m_app->GetProtoGroup() == ProtocolGroup::TCP)
         {
-            nTotalSizePkts += (flow->totalBytes + MSS - 1) / MSS;
+            const uint64_t effMss = (m_app->m_customMss > 0) ? m_app->m_customMss : MSS;
+            Time effFinish = (flow->finishTime > flow->startTime) ? flow->finishTime : Simulator::Now();
+            nTotalSizePkts += (flow->totalBytes + effMss - 1) / effMss;
             nTotalSizeBytes += flow->totalBytes;
             tStart = std::min(tStart, flow->startTime);
-            tFinish = std::max(tFinish, flow->finishTime);
+            tFinish = std::max(tFinish, effFinish);
 
             std::shared_ptr<RoCEv2Socket::Stats> roceStats =
                 std::make_shared<RoCEv2Socket::Stats>();
-            roceStats->nTotalSizePkts = (flow->totalBytes + MSS - 1) / MSS;
+            roceStats->nTotalSizePkts = (flow->totalBytes + effMss - 1) / effMss;
             roceStats->nTotalSizeBytes = flow->totalBytes;
             roceStats->tStart = flow->startTime;
-            roceStats->tFinish = flow->finishTime;
-            roceStats->tFct = flow->finishTime - flow->startTime;
+            roceStats->tFinish = effFinish;
+            roceStats->tFct =
+                (effFinish > flow->startTime) ? (effFinish - flow->startTime) : Time(0);
             roceStats->overallFlowRate =
-                DataRate(roceStats->nTotalSizeBytes * 8.0 / roceStats->tFct.GetSeconds());
+                (roceStats->tFct > Time(0))
+                    ? DataRate(roceStats->nTotalSizeBytes * 8.0 / roceStats->tFct.GetSeconds())
+                    : DataRate(0);
 
             mFlowStats[flow->flowIdentifier] = roceStats;
             vFlowStats.push_back(roceStats);
         }
     }
     // Calculate the overall rate
-    overallRate = DataRate(nTotalSizeBytes * 8.0 / (tFinish - tStart).GetSeconds());
+    overallRate = (tFinish > tStart)
+                      ? DataRate(nTotalSizeBytes * 8.0 / (tFinish - tStart).GetSeconds())
+                      : DataRate(0);
 }
 
 } // namespace ns3

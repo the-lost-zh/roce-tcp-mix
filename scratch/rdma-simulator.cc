@@ -139,17 +139,34 @@ main(int argc, char* argv[])
         //     qdisc->TraceConnectWithoutContext("EnqueueWithId",
         //     MakeCallback(&QdiscEnqueueWithId));
         // }
-        // Set ECN threshold for 200Gbps and 400Gbps links manually
+        // Set ECN threshold for 200Gbps and 400Gbps links manually unless Jakiro preserves custom ECN
+        bool preserveEcn = false;
+        if (configObj.find("jakiroConfig") != configObj.end() &&
+            configObj.find("jakiroConfig")->value().is_object())
+        {
+            const auto& jObj = configObj.find("jakiroConfig")->value().as_object();
+            if (jObj.find("enabled") != jObj.end() && jObj.find("enabled")->value().is_bool() &&
+                jObj.find("enabled")->value().as_bool() &&
+                jObj.find("preserveSwitchEcnConfig") != jObj.end() &&
+                jObj.find("preserveSwitchEcnConfig")->value().is_bool() &&
+                jObj.find("preserveSwitchEcnConfig")->value().as_bool())
+            {
+                preserveEcn = true;
+            }
+        }
         DataRate rate = device->GetDataRate();
         Ptr<PausableQueueDisc> qdisc = device->GetQueueDisc();
         // std::cout << "A device with rate " << rate.GetBitRate() << "bps" << std::endl;
-        if (rate.GetBitRate() == 200e9)
+        if (!preserveEcn && qdisc != nullptr)
         {
-            qdisc->SetEcnThres("800KB", "3200KB");
-        }
-        else if (rate.GetBitRate() == 400e9)
-        {
-            qdisc->SetEcnThres("1600KB", "6400KB");
+            if (rate.GetBitRate() == 200e9)
+            {
+                qdisc->SetEcnThres("800KB", "3200KB");
+            }
+            else if (rate.GetBitRate() == 400e9)
+            {
+                qdisc->SetEcnThres("1600KB", "6400KB");
+            }
         }
         
     }

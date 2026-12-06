@@ -529,6 +529,7 @@ class DcbTrafficGenApplication : public DcbBaseApplication
     Ptr<UniformRandomVariable> m_destCdfRng; //!< The destination random generator
     std::map<uint32_t, uint32_t> m_destCnter;  //<! The destination counter for all2allv
     uint32_t m_inferBatchSize;
+    uint32_t m_concurrentFlows{1}; //!< Number of concurrent flows for SendOnce / SendTo
 }; // class DcbTrafficGenApplication
 
 } // namespace ns3

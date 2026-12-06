@@ -340,6 +340,11 @@ class DcbBaseApplication : public Application
     bool m_ecnEnabled;
     uint8_t m_flowPriority; //!< The priority of the flow, 7 is the highest priority
     uint8_t m_recvPriority; //!< The priority of the receiver, 7 is the highest priority
+    Ipv4Address m_localVip{Ipv4Address::GetZero()}; //!< Optional Jakiro tenant source/listen VIP
+    Ipv4Address m_destVip{Ipv4Address::GetZero()};  //!< Optional Jakiro tenant destination VIP
+    uint16_t m_tcpDstPort{200};                     //!< TCP destination/listen port (default 200)
+    uint32_t m_customMss{0};                        //!< Optional custom MSS override (0 = default 1000B)
+    bool m_uniqueDstQp{false};                      //!< Allocate independent dQPN per RC connection (Eq. 1)
     // bool                   m_connected;       //!< True if connected
     TypeId m_socketTid;        //!< Type of the socket used
     TypeId m_innerUdpProtocol; //!< inner-UDP protocol type id

@@ -289,6 +289,11 @@ RoCEv2Socket::SendPendingPacket()
     {
         rate = std::min(rate, m_rateCap);
     }
+    const double qpcScale = rocev2Proto->GetQpcThroughputScale();
+    if (qpcScale < 1.0)
+    {
+        rate = rate * qpcScale;
+    }
     Time interval = rate.CalculateBytesTxTime(sz);
     m_sendEvent = Simulator::Schedule(interval, &RoCEv2Socket::SendPendingPacket, this);
 
@@ -747,6 +752,15 @@ RoCEv2Socket::BindToLocalPort(uint32_t port)
     m_endPoint = DynamicCast<RoCEv2L4Protocol>(m_innerProto)->Allocate(port, 0);
     m_endPoint->SetRxCallback(MakeCallback(&RoCEv2Socket::ForwardUp, this));
     return 0;
+}
+
+void
+RoCEv2Socket::SetPeerQp(uint32_t dstQp)
+{
+    if (m_endPoint != nullptr)
+    {
+        m_endPoint->SetPeerPort(dstQp);
+    }
 }
 
 void

@@ -51,7 +51,7 @@ RoCEv2L4Protocol::GetTypeId(void)
 RoCEv2L4Protocol::RoCEv2L4Protocol()
 {
     NS_LOG_FUNCTION(this);
-    m_innerEndPoints = new InnerEndPointDemux(1, 0xffff);
+    m_innerEndPoints = new InnerEndPointDemux(1, DYNAMIC_DST_QP_BASE - 1);
 
     // InnerEndPoint *endPoint =
     //     m_innerEndPoints->Allocate (GetDefaultServicePort (), 0); // as a receive service
@@ -170,6 +170,13 @@ RoCEv2L4Protocol::ParseInnerPort(Ptr<Packet> packet,
     {
         uint32_t sport = rocev2Header.GetSrcQP();
         m_qpMapper.emplace(dport, sport);
+    }
+    if (m_acceptDynamicDstQp && !CheckLocalPortExist(dport) &&
+        rocev2Header.GetOpcode() != RoCEv2Header::Opcode::RC_ACK &&
+        rocev2Header.GetOpcode() != RoCEv2Header::Opcode::CNP &&
+        CheckLocalPortExist(DEFAULT_DST_QP))
+    {
+        return DEFAULT_DST_QP;
     }
     return dport;
 }
@@ -310,13 +317,36 @@ RoCEv2L4Protocol::NotifyCouldSend(uint32_t portIdx, uint32_t priority)
     {
         if (!sendCbQueue.empty())
         {
-            // Call the callback function
-            sendCbQueue.front()();
-            // Remove the callback function
+            Callback<void> cb = sendCbQueue.front();
             sendCbQueue.pop_front();
+            cb();
             return;
         }
     }
+}
+
+void
+RoCEv2L4Protocol::SetAllSocketsRateCap(DataRate rateCap)
+{
+    for (auto& sock : m_sockets)
+    {
+        Ptr<RoCEv2Socket> roceSock = DynamicCast<RoCEv2Socket>(sock);
+        if (roceSock)
+        {
+            roceSock->SetAttribute("RateCap", DataRateValue(rateCap));
+        }
+    }
+}
+
+uint32_t
+RoCEv2L4Protocol::AllocateResponderQp()
+{
+    uint32_t qpn = m_nextResponderQp++;
+    if (m_nextResponderQp > DYNAMIC_DST_QP_MAX)
+    {
+        m_nextResponderQp = DYNAMIC_DST_QP_BASE;
+    }
+    return qpn;
 }
 
 } // namespace ns3

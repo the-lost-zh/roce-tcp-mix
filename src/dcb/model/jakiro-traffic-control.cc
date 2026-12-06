@@ -1,0 +1,694 @@
+/*
+ * ByteDance Jakiro (SIGCOMM '25) - Host Unified vSwitch Datapath (Figure 2b)
+ */
+
+#include "jakiro-traffic-control.h"
+#include "rocev2-l4-protocol.h"
+#include "rocev2-socket.h"
+
+#include "ns3/ethernet-header.h"
+#include "ns3/ipv4-header.h"
+#include "ns3/ipv4-l3-protocol.h"
+#include "ns3/ipv4-queue-disc-item.h"
+#include "ns3/log.h"
+#include "ns3/node.h"
+#include "ns3/simulator.h"
+#include "ns3/socket.h"
+#include "ns3/udp-header.h"
+#include "ns3/vxlan-header.h"
+
+namespace ns3
+{
+
+NS_LOG_COMPONENT_DEFINE("JakiroTrafficControl");
+NS_OBJECT_ENSURE_REGISTERED(JakiroTrafficControl);
+
+TypeId
+JakiroTrafficControl::GetTypeId()
+{
+    static TypeId tid = TypeId("ns3::JakiroTrafficControl")
+                            .SetParent<TrafficControlLayer>()
+                            .SetGroupName("Dcb")
+                            .AddConstructor<JakiroTrafficControl>();
+    return tid;
+}
+
+TypeId
+JakiroTrafficControl::GetInstanceTypeId() const
+{
+    return GetTypeId();
+}
+
+JakiroTrafficControl::JakiroTrafficControl()
+    : TrafficControlLayer()
+{
+}
+
+JakiroTrafficControl::~JakiroTrafficControl() = default;
+
+void
+JakiroTrafficControl::DoDispose()
+{
+    if (m_sampleEvent.IsRunning())
+    {
+        m_sampleEvent.Cancel();
+    }
+    if (m_rcftScanEvent.IsRunning())
+    {
+        m_rcftScanEvent.Cancel();
+    }
+    m_vnics.clear();
+    m_vipToVnicIdx.clear();
+    TrafficControlLayer::DoDispose();
+}
+
+void
+JakiroTrafficControl::SetConfigFlags(const JakiroConfigFlags& flags)
+{
+    m_flags = flags;
+}
+
+uint16_t
+JakiroTrafficControl::AddVnic(const JakiroVnicConfig& cfg)
+{
+    uint16_t idx = static_cast<uint16_t>(m_vnics.size());
+    JakiroVnicConfig copyCfg = cfg;
+    copyCfg.vnicId = idx;
+    m_vnics.push_back(std::make_unique<JakiroVnic>(copyCfg));
+    m_vipToVnicIdx[copyCfg.vip.Get()] = idx;
+    return idx;
+}
+
+JakiroVnic*
+JakiroTrafficControl::GetVnic(uint16_t vnicId)
+{
+    if (vnicId >= m_vnics.size())
+    {
+        return nullptr;
+    }
+    return m_vnics[vnicId].get();
+}
+
+const JakiroVnic*
+JakiroTrafficControl::GetVnic(uint16_t vnicId) const
+{
+    if (vnicId >= m_vnics.size())
+    {
+        return nullptr;
+    }
+    return m_vnics[vnicId].get();
+}
+
+JakiroVnic*
+JakiroTrafficControl::FindVnicByVip(uint32_t vipU32)
+{
+    auto it = m_vipToVnicIdx.find(vipU32);
+    if (it != m_vipToVnicIdx.end())
+    {
+        return m_vnics[it->second].get();
+    }
+    return m_vnics.empty() ? nullptr : m_vnics[0].get();
+}
+
+void
+JakiroTrafficControl::StartThroughputSampling(Time interval, Time stopTime)
+{
+    if (interval <= Time(0))
+    {
+        return;
+    }
+    m_sampleInterval = interval;
+    m_sampleStopTime = stopTime;
+    if (m_sampleEvent.IsRunning())
+    {
+        m_sampleEvent.Cancel();
+    }
+    m_sampleEvent = Simulator::Schedule(m_sampleInterval, &JakiroTrafficControl::DoSampleTick, this);
+}
+
+void
+JakiroTrafficControl::DoSampleTick()
+{
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    const uint64_t winNs = m_sampleInterval.GetNanoSeconds();
+    for (auto& vnic : m_vnics)
+    {
+        vnic->SampleThroughputWindow(nowNs, winNs);
+    }
+    if (m_sampleStopTime == Time(0) || Simulator::Now() + m_sampleInterval <= m_sampleStopTime)
+    {
+        m_sampleEvent =
+            Simulator::Schedule(m_sampleInterval, &JakiroTrafficControl::DoSampleTick, this);
+    }
+}
+
+void
+JakiroTrafficControl::StartRcftAgingScanner(Time scanInterval, Time stopTime)
+{
+    if (scanInterval <= Time(0))
+    {
+        return;
+    }
+    m_rcftScanInterval = scanInterval;
+    m_rcftScanStopTime = stopTime;
+    if (m_rcftScanEvent.IsRunning())
+    {
+        m_rcftScanEvent.Cancel();
+    }
+    m_rcftScanEvent =
+        Simulator::Schedule(m_rcftScanInterval, &JakiroTrafficControl::DoRcftScanTick, this);
+}
+
+void
+JakiroTrafficControl::DoRcftScanTick()
+{
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    uint64_t totalEvicted = 0;
+    for (auto& vnic : m_vnics)
+    {
+        totalEvicted += vnic->EvictExpiredRcft(nowNs);
+    }
+    if (totalEvicted > 0 && m_qpcCacheModel.IsEnabled())
+    {
+        RefreshQpcCacheScale();
+    }
+    if (m_rcftScanStopTime == Time(0) ||
+        Simulator::Now() + m_rcftScanInterval <= m_rcftScanStopTime)
+    {
+        m_rcftScanEvent =
+            Simulator::Schedule(m_rcftScanInterval, &JakiroTrafficControl::DoRcftScanTick, this);
+    }
+}
+
+void
+JakiroTrafficControl::ConfigureQpcCacheModel(bool enabled,
+                                             uint32_t cacheThresholdQps,
+                                             double alphaThrash)
+{
+    m_qpcCacheModel.Configure(enabled, cacheThresholdQps, alphaThrash);
+}
+
+uint32_t
+JakiroTrafficControl::GetTotalHostActiveRcQps() const
+{
+    uint32_t sum = 0;
+    for (const auto& vnic : m_vnics)
+    {
+        sum += vnic->GetActiveRcQpCount();
+    }
+    return sum;
+}
+
+void
+JakiroTrafficControl::RefreshQpcCacheScale()
+{
+    if (!m_qpcCacheModel.IsEnabled())
+    {
+        return;
+    }
+    Ptr<Node> nd = GetNode();
+    if (!nd)
+    {
+        return;
+    }
+    Ptr<RoCEv2L4Protocol> rProto = nd->GetObject<RoCEv2L4Protocol>();
+    if (rProto)
+    {
+        double factor = m_qpcCacheModel.ComputeThroughputFactor(GetTotalHostActiveRcQps());
+        rProto->SetQpcThroughputScale(factor);
+    }
+}
+
+void
+JakiroTrafficControl::NotifyRoceTxDrop(Ptr<NetDevice> device,
+                                       const JakiroPktMeta& meta,
+                                       const Ipv4Header& innerIp)
+{
+    if (meta.streamClass != JakiroStreamClass::ROCEV2 || !device)
+    {
+        return;
+    }
+    Ptr<Node> nd = GetNode();
+    if (!nd)
+    {
+        return;
+    }
+    Ptr<RoCEv2L4Protocol> rProto = nd->GetObject<RoCEv2L4Protocol>();
+    if (!rProto)
+    {
+        return;
+    }
+    uint32_t devIdx = device->GetIfIndex();
+    uint32_t prio = RoCEv2Socket::IpTos2Priority(innerIp.GetTos());
+    if (rProto->CheckCouldSend(devIdx, prio))
+    {
+        Simulator::ScheduleNow(&RoCEv2L4Protocol::NotifyCouldSend, rProto, devIdx, prio);
+    }
+}
+
+void
+JakiroTrafficControl::UpdateVnicBandwidthAndWeights(uint16_t vnicId,
+                                                    uint64_t bwCeilingBps,
+                                                    double roceWeight,
+                                                    double tcpWeight)
+{
+    JakiroVnic* vnic = GetVnic(vnicId);
+    if (vnic)
+    {
+        vnic->UpdateBandwidthAndWeights(bwCeilingBps, roceWeight, tcpWeight);
+    }
+}
+
+void
+JakiroTrafficControl::UpdateVnicTxShaper(uint16_t vnicId, uint64_t txShaperBps)
+{
+    JakiroVnic* vnic = GetVnic(vnicId);
+    if (vnic)
+    {
+        vnic->SetTxShaperBps(txShaperBps);
+    }
+}
+
+void
+JakiroTrafficControl::ConfigureM4Offload(JakiroOffloadMode mode,
+                                         uint64_t upcallSlowPathBps,
+                                         uint64_t upcallPerFlowDelayNs)
+{
+    m_offloadMode = mode;
+    m_flatTable.ConfigureSlowPath(upcallSlowPathBps, upcallPerFlowDelayNs);
+}
+
+void
+JakiroTrafficControl::UpsertSgRule(SgRule rule, bool triggerSync)
+{
+    m_sgRules.UpsertRule(rule);
+    if (!triggerSync)
+    {
+        return;
+    }
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    if (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
+    {
+        m_nftTable.ProactiveRefresh(m_sgRules);
+    }
+    else
+    {
+        m_flatTable.TriggerFullUpcall(nowNs);
+    }
+}
+
+void
+JakiroTrafficControl::RemoveSgRule(uint32_t ruleId, bool triggerSync)
+{
+    bool changed = m_sgRules.RemoveRule(ruleId);
+    if (!changed || !triggerSync)
+    {
+        return;
+    }
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    if (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
+    {
+        m_nftTable.ProactiveRefresh(m_sgRules);
+    }
+    else
+    {
+        m_flatTable.TriggerFullUpcall(nowNs);
+    }
+}
+
+bool
+JakiroTrafficControl::CheckM4SecurityPipeline(const JakiroPktMeta& meta,
+                                              uint8_t dir,
+                                              JakiroVnic* vnic,
+                                              uint64_t nowNs)
+{
+    M4EvalCounters c{};
+    if (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
+    {
+        c = m_nftTable.ProcessPacket(meta, dir, m_sgRules);
+    }
+    else
+    {
+        c = m_flatTable.ProcessPacket(meta, dir, m_sgRules, nowNs);
+    }
+
+    if (vnic)
+    {
+        JakiroVnicStats& st = vnic->Stats();
+        if (c.fastPathHit)
+        {
+            st.nftHits++;
+        }
+        if (c.fastPathMiss)
+        {
+            st.nftMisses++;
+        }
+        if (c.upcalled)
+        {
+            st.upcallPkts++;
+        }
+        if (c.upcallDropped)
+        {
+            st.upcallDrops++;
+            return false;
+        }
+        if (!c.allow)
+        {
+            st.sgDropPkts++;
+            return false;
+        }
+        st.sgAllowPkts++;
+    }
+    return c.allow;
+}
+
+void
+JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
+{
+    if (!m_flags.enabled ||
+        (!m_flags.enableM1Vxlan && !m_flags.enableM2Dhtb && !m_flags.enableM3Rcft &&
+         !m_flags.enableM4SgNft && !m_qpcCacheModel.IsEnabled()))
+    {
+        TrafficControlLayer::Send(device, item);
+        return;
+    }
+
+    Ptr<Ipv4QueueDiscItem> ipv4Item = DynamicCast<Ipv4QueueDiscItem>(item);
+    if (!ipv4Item)
+    {
+        TrafficControlLayer::Send(device, item);
+        return;
+    }
+
+    Ipv4Header innerIp = ipv4Item->GetHeader();
+    Ptr<Packet> l4Pkt = ipv4Item->GetPacket();
+
+    JakiroPktMeta meta;
+    if (!JakiroParser::ParseTx(innerIp, l4Pkt, meta))
+    {
+        TrafficControlLayer::Send(device, item);
+        return;
+    }
+
+    JakiroVnic* srcVnic = FindVnicByVip(meta.srcVip);
+    if (srcVnic)
+    {
+        meta.vnicId = srcVnic->GetVnicId();
+        meta.vni = srcVnic->GetVni();
+    }
+
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+
+    // M4 TX Pipeline Stage (1): Security Group / ① NFT (or FlatMegaflow) lookup
+    if (m_flags.enableM4SgNft)
+    {
+        if (!CheckM4SecurityPipeline(meta, 0, srcVnic, nowNs))
+        {
+            NotifyRoceTxDrop(device, meta, innerIp);
+            return;
+        }
+    }
+
+    // Optional RNIC TX Hardware Shaper check (§2.3, §4.2)
+    uint32_t estWireBytes = meta.wireBytes + (m_flags.enableM1Vxlan ? 50u : 0u);
+    if (srcVnic && !srcVnic->CheckTxShaper(estWireBytes, nowNs))
+    {
+        NotifyRoceTxDrop(device, meta, innerIp);
+        return;
+    }
+
+    // M3 TX Pipeline Stage (2): RCFT lookup & RC QP quota check (prior to add ECT & VLT)
+    if ((m_flags.enableM3Rcft || m_qpcCacheModel.IsEnabled()) &&
+        meta.streamClass == JakiroStreamClass::ROCEV2 && meta.isRcRoce && srcVnic)
+    {
+        RcftResult rRes = srcVnic->CheckRcft(meta, 0, m_flags.enableM3Rcft, nowNs);
+        if (rRes == RcftResult::QUOTA_DROP)
+        {
+            NotifyRoceTxDrop(device, meta, innerIp);
+            return;
+        }
+        if (rRes == RcftResult::MISS_INSERTED && m_qpcCacheModel.IsEnabled())
+        {
+            RefreshQpcCacheScale();
+        }
+    }
+
+    // M1 TX Pipeline: Step (4) add ECT + Step (3) VLT lookup & VXLAN Encapsulation
+    if (m_flags.enableM1Vxlan)
+    {
+        bool ectMarked = JakiroParser::AddOuterEct(innerIp, meta);
+        if (ectMarked && srcVnic)
+        {
+            srcVnic->Stats().outerEctMarkedPkts++;
+        }
+
+        const VltRecord* vlt = m_vltTable.Lookup(meta.dstVip);
+        if (!vlt)
+        {
+            if (srcVnic)
+            {
+                srcVnic->Stats().vltMisses++;
+            }
+            NotifyRoceTxDrop(device, meta, innerIp);
+            return;
+        }
+        if (srcVnic)
+        {
+            srcVnic->Stats().vltHits++;
+        }
+
+        Ptr<Packet> encapPkt = l4Pkt->Copy();
+        if (Node::ChecksumEnabled())
+        {
+            innerIp.EnableChecksum();
+        }
+        encapPkt->AddHeader(innerIp);
+
+        EthernetHeader innerEth(false);
+        Mac48Address dstMac;
+        dstMac.CopyFrom(vlt->dstMac);
+        innerEth.SetDestination(dstMac);
+        innerEth.SetSource(srcVnic ? srcVnic->GetInnerMac()
+                                   : Mac48Address("00:00:00:00:00:01"));
+        innerEth.SetLengthType(JakiroParser::ETH_P_IPV4);
+        encapPkt->AddHeader(innerEth);
+
+        VxlanHeader vxlanHdr;
+        vxlanHdr.SetFlags(VxlanHeader::FLAG_I_BIT);
+        vxlanHdr.SetVni(vlt->vni);
+        encapPkt->AddHeader(vxlanHdr);
+
+        UdpHeader outerUdp;
+        outerUdp.SetSourcePort(JakiroParser::ComputeVxlanUdpSrcPort(meta));
+        outerUdp.SetDestinationPort(VxlanHeader::UDP_DST_PORT);
+        if (Node::ChecksumEnabled())
+        {
+            outerUdp.EnableChecksums();
+            outerUdp.InitializeChecksum(m_hostPip,
+                                        Ipv4Address(vlt->hostPip),
+                                        JakiroParser::IP_PROTO_UDP);
+        }
+        encapPkt->AddHeader(outerUdp);
+
+        Ipv4Header outerIp;
+        outerIp.SetSource(m_hostPip);
+        outerIp.SetDestination(Ipv4Address(vlt->hostPip));
+        outerIp.SetProtocol(JakiroParser::IP_PROTO_UDP);
+        outerIp.SetTtl(innerIp.GetTtl() > 0 ? innerIp.GetTtl() : 64);
+        outerIp.SetPayloadSize(encapPkt->GetSize());
+        outerIp.SetDontFragment();
+        uint8_t outerTos = static_cast<uint8_t>((innerIp.GetTos() & 0xFCu) | (meta.outerEcn & 0x03u));
+        outerIp.SetTos(outerTos);
+        if (Node::ChecksumEnabled())
+        {
+            outerIp.EnableChecksum();
+        }
+
+        meta.isVxlan = true;
+        meta.vni = vlt->vni;
+        meta.outerSrcPip = m_hostPip.Get();
+        meta.outerDstPip = vlt->hostPip;
+        meta.wireBytes = 14u + outerIp.GetSerializedSize() + encapPkt->GetSize();
+
+        if (srcVnic)
+        {
+            srcVnic->Stats().vxlanEncapPkts++;
+            srcVnic->RecordTxPacket(meta);
+        }
+
+        Ptr<Ipv4QueueDiscItem> outerItem = Create<Ipv4QueueDiscItem>(encapPkt,
+                                                                     ipv4Item->GetAddress(),
+                                                                     JakiroParser::ETH_P_IPV4,
+                                                                     outerIp);
+        TrafficControlLayer::Send(device, outerItem);
+        return;
+    }
+
+    // Bare IPv4 path (M1 disabled, other Jakiro modules enabled)
+    if (srcVnic)
+    {
+        srcVnic->RecordTxPacket(meta);
+    }
+    TrafficControlLayer::Send(device, item);
+}
+
+void
+JakiroTrafficControl::Receive(Ptr<NetDevice> device,
+                              Ptr<const Packet> p,
+                              uint16_t protocol,
+                              const Address& from,
+                              const Address& to,
+                              NetDevice::PacketType packetType)
+{
+    if (!m_flags.enabled ||
+        (!m_flags.enableM1Vxlan && !m_flags.enableM2Dhtb && !m_flags.enableM3Rcft &&
+         !m_flags.enableM4SgNft && !m_qpcCacheModel.IsEnabled()))
+    {
+        TrafficControlLayer::Receive(device, p, protocol, from, to, packetType);
+        return;
+    }
+
+    if (protocol != JakiroParser::ETH_P_IPV4)
+    {
+        TrafficControlLayer::Receive(device, p, protocol, from, to, packetType);
+        return;
+    }
+
+    JakiroPktMeta meta;
+    uint32_t innerIpOffset = 0;
+    if (!JakiroParser::ParseRx(p, m_flags.enableM1Vxlan, meta, innerIpOffset))
+    {
+        TrafficControlLayer::Receive(device, p, protocol, from, to, packetType);
+        return;
+    }
+
+    JakiroVnic* dstVnic = FindVnicByVip(meta.dstVip);
+    if (dstVnic)
+    {
+        meta.vnicId = dstVnic->GetVnicId();
+        if (meta.isVxlan && meta.vni != dstVnic->GetVni())
+        {
+            // Strict VNI tenant isolation check when explicit VNI is configured
+            bool vniMatched = false;
+            for (const auto& cand : m_vnics)
+            {
+                if (cand->GetVipU32() == meta.dstVip && cand->GetVni() == meta.vni)
+                {
+                    dstVnic = cand.get();
+                    meta.vnicId = dstVnic->GetVnicId();
+                    vniMatched = true;
+                    break;
+                }
+            }
+            if (!vniMatched && m_vipToVnicIdx.find(meta.dstVip) != m_vipToVnicIdx.end())
+            {
+                // Mismatched VNI for a known tenant VIP -> drop
+                return;
+            }
+        }
+    }
+
+    Ptr<Packet> workPkt = p->Copy();
+    if (meta.isVxlan && innerIpOffset > 0)
+    {
+        workPkt->RemoveAtStart(innerIpOffset);
+        if (dstVnic)
+        {
+            dstVnic->Stats().vxlanDecapPkts++;
+        }
+    }
+
+    Ipv4Header innerIp;
+    if (Node::ChecksumEnabled())
+    {
+        innerIp.EnableChecksum();
+    }
+    workPkt->RemoveHeader(innerIp);
+    bool innerIpModified = false;
+
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+
+    // M4 RX Pipeline Stage (1): Security Group / ① NFT (or FlatMegaflow) lookup after VXLAN Decap
+    if (m_flags.enableM4SgNft)
+    {
+        if (!CheckM4SecurityPipeline(meta, 1, dstVnic, nowNs))
+        {
+            return;
+        }
+    }
+
+    // M3 RX Pipeline Stage (2): RCFT lookup & RC QP quota check (prior to ECN inherit & DHTB)
+    if ((m_flags.enableM3Rcft || m_qpcCacheModel.IsEnabled()) &&
+        meta.streamClass == JakiroStreamClass::ROCEV2 && meta.isRcRoce && dstVnic)
+    {
+        RcftResult rRes = dstVnic->CheckRcft(meta, 1, m_flags.enableM3Rcft, nowNs);
+        if (rRes == RcftResult::QUOTA_DROP)
+        {
+            return;
+        }
+        if (rRes == RcftResult::MISS_INSERTED && m_qpcCacheModel.IsEnabled())
+        {
+            RefreshQpcCacheScale();
+        }
+    }
+
+    // Step (4') ECN inherit on RX prior to reaching DHTB
+    if (meta.isVxlan)
+    {
+        bool rfc6040Drop = false;
+        bool ceInherited = JakiroParser::InheritEcnToInner(meta.outerEcn, innerIp, rfc6040Drop);
+        if (rfc6040Drop)
+        {
+            if (dstVnic)
+            {
+                dstVnic->Stats().rfc6040Drops++;
+            }
+            return;
+        }
+        if (ceInherited)
+        {
+            innerIpModified = true;
+            meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
+            if (dstVnic)
+            {
+                dstVnic->Stats().innerEcnInheritedPkts++;
+            }
+        }
+    }
+
+    // M2 RX Pipeline Stage (5): 3-node DHTB / STB weighted QoS metering
+    if (m_flags.enableM2Dhtb && dstVnic)
+    {
+        DhtbDecision qosDec = dstVnic->MeterRxPacket(meta, nowNs);
+        if (qosDec == DhtbDecision::DROP)
+        {
+            return;
+        }
+        if (qosDec == DhtbDecision::MARK_ECN)
+        {
+            innerIp.SetEcn(Ipv4Header::ECN_CE);
+            innerIpModified = true;
+            meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
+        }
+    }
+
+    if (innerIpModified && Node::ChecksumEnabled())
+    {
+        innerIp.EnableChecksum();
+    }
+    workPkt->AddHeader(innerIp);
+
+    if (dstVnic)
+    {
+        dstVnic->RecordRxPacket(meta);
+    }
+
+    TrafficControlLayer::Receive(device,
+                                 workPkt,
+                                 JakiroParser::ETH_P_IPV4,
+                                 from,
+                                 to,
+                                 NetDevice::PACKET_HOST);
+}
+
+} // namespace ns3

@@ -53,6 +53,13 @@ build_lib(
 	  utils/ppfc-frame.cc
 	  utils/real-time-stats-tag.cc
 	  utils/flow-identifier.cc
+	  utils/vxlan-header.cc
+	  model/jakiro-parser.cc
+	  model/jakiro-dhtb-meter.cc
+	  model/jakiro-rcft-table.cc
+	  model/jakiro-flow-tables.cc
+	  model/jakiro-vnic.cc
+	  model/jakiro-traffic-control.cc
   HEADER_FILES
       helper/dcb-net-device-helper.h
       helper/dcb-stack-helper.h
@@ -105,6 +112,14 @@ build_lib(
 	  utils/ppfc-frame.h
 	  utils/real-time-stats-tag.h
 	  utils/flow-identifier.h
+	  utils/vxlan-header.h
+	  model/jakiro-pkt-meta.h
+	  model/jakiro-parser.h
+	  model/jakiro-dhtb-meter.h
+	  model/jakiro-rcft-table.h
+	  model/jakiro-flow-tables.h
+	  model/jakiro-vnic.h
+	  model/jakiro-traffic-control.h
   LIBRARIES_TO_LINK
       ${libcore}
 	  ${libnetwork}

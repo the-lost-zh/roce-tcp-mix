@@ -22,6 +22,8 @@
 
 #include "udp-based-l4-protocol.h"
 
+#include "ns3/data-rate.h"
+
 #include <map>
 #include <deque>
 
@@ -33,6 +35,8 @@ class RoCEv2L4Protocol : public UdpBasedL4Protocol
   public:
     constexpr inline static const uint16_t PROT_NUMBER = 4791;
     constexpr inline static const uint32_t DEFAULT_DST_QP = 100;
+    constexpr inline static const uint32_t DYNAMIC_DST_QP_BASE = 32768;
+    constexpr inline static const uint32_t DYNAMIC_DST_QP_MAX = 65534;
 
     /**
      * \brief Get the type ID.
@@ -117,6 +121,30 @@ class RoCEv2L4Protocol : public UdpBasedL4Protocol
      */
     void NotifyCouldSend(uint32_t portIdx, uint32_t priority);
 
+    void SetAllSocketsRateCap(DataRate rateCap);
+
+    void SetAcceptDynamicDstQp(bool enable)
+    {
+        m_acceptDynamicDstQp = enable;
+    }
+
+    bool GetAcceptDynamicDstQp() const
+    {
+        return m_acceptDynamicDstQp;
+    }
+
+    uint32_t AllocateResponderQp();
+
+    void SetQpcThroughputScale(double scale)
+    {
+        m_qpcThroughputScale = scale;
+    }
+
+    double GetQpcThroughputScale() const
+    {
+        return m_qpcThroughputScale;
+    }
+
   private:
     virtual void FinishSetup(Ipv4EndPoint* const udpEndPoint) override;
 
@@ -132,6 +160,9 @@ class RoCEv2L4Protocol : public UdpBasedL4Protocol
     typedef std::map<uint32_t, PrioritySendCbQueue> PortSendCbQueue;
 
     PortSendCbQueue m_sendCbQueue;
+    bool m_acceptDynamicDstQp{false};
+    uint32_t m_nextResponderQp{DYNAMIC_DST_QP_BASE};
+    double m_qpcThroughputScale{1.0};
 
 }; // class RoCEv2L4Protocol
 

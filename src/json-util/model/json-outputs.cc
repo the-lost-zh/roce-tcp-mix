@@ -20,6 +20,7 @@
 
 #include "ns3/dcb-traffic-gen-application.h"
 #include "ns3/fifo-queue-disc-ecn.h"
+#include "ns3/jakiro-traffic-control.h"
 #include "ns3/json-utils.h"
 #include "ns3/ppfc-pausable-queue-disc.h"
 #include "ns3/rocev2-dcqcn.h"
@@ -149,6 +150,179 @@ OutputStats(boost::json::object& conf,
     }
     outputObj["switchStatistics"] = switchStatsObj.find("switchStats")->value();
 
+    // Export Jakiro statistics if JakiroTrafficControl is active on any host
+    boost::json::array jakiroVnicsArray;
+    boost::json::array jakiroHostsArray;
+    JakiroVnicStats agg{};
+    uint64_t totalNftEntries = 0;
+    uint64_t totalRcftEntries = 0;
+    uint64_t totalVltEntries = 0;
+    uint64_t totalFlatEntries = 0;
+    bool hasJakiro = false;
+    for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
+    {
+        if (!topology->IsHost(nIdx))
+        {
+            continue;
+        }
+        Ptr<Node> hostNode = topology->GetNode(nIdx).nodePtr;
+        Ptr<JakiroTrafficControl> tc = hostNode->GetObject<JakiroTrafficControl>();
+        if (!tc || !tc->GetConfigFlags().enabled)
+        {
+            continue;
+        }
+        hasJakiro = true;
+        uint32_t hostRcftEntries = 0;
+        for (const auto& vnicPtr : tc->GetVnics())
+        {
+            hostRcftEntries += vnicPtr->GetTotalRcftEntryCount();
+        }
+        totalNftEntries += tc->GetNftEntryCount();
+        totalRcftEntries += hostRcftEntries;
+        totalVltEntries += tc->GetVltTable().Size();
+        totalFlatEntries += tc->GetFlatMegaflowEntryCount();
+        jakiroHostsArray.emplace_back(boost::json::object{
+            {"hostNode", nIdx},
+            {"offloadMode",
+             (tc->GetOffloadMode() == JakiroOffloadMode::FLAT_FULL_UPCALL)
+                 ? "FLAT_FULL_UPCALL"
+                 : "SEQUENTIAL_PROACTIVE"},
+            {"sgRuleCount", tc->GetSgRuleCount()},
+            {"nftActiveEntries", tc->GetNftEntryCount()},
+            {"rcftActiveEntries", hostRcftEntries},
+            {"vltActiveEntries", tc->GetVltTable().Size()},
+            {"flatMegaflowActiveEntries", tc->GetFlatMegaflowEntryCount()}});
+        for (const auto& vnicPtr : tc->GetVnics())
+        {
+            const JakiroVnicStats& st = vnicPtr->Stats();
+            agg.tcpTxPkts += st.tcpTxPkts;
+            agg.tcpTxBytes += st.tcpTxBytes;
+            agg.tcpRxPkts += st.tcpRxPkts;
+            agg.tcpRxBytes += st.tcpRxBytes;
+            agg.roceTxPkts += st.roceTxPkts;
+            agg.roceTxBytes += st.roceTxBytes;
+            agg.roceRxPkts += st.roceRxPkts;
+            agg.roceRxBytes += st.roceRxBytes;
+            agg.vxlanEncapPkts += st.vxlanEncapPkts;
+            agg.vxlanDecapPkts += st.vxlanDecapPkts;
+            agg.outerEctMarkedPkts += st.outerEctMarkedPkts;
+            agg.innerEcnInheritedPkts += st.innerEcnInheritedPkts;
+            agg.rfc6040Drops += st.rfc6040Drops;
+            agg.vltHits += st.vltHits;
+            agg.vltMisses += st.vltMisses;
+            agg.qosPassPkts += st.qosPassPkts;
+            agg.qosEcnMarkPkts += st.qosEcnMarkPkts;
+            agg.qosDropPkts += st.qosDropPkts;
+            agg.txShaperDropPkts += st.txShaperDropPkts;
+            agg.rcftHits += st.rcftHits;
+            agg.rcftMisses += st.rcftMisses;
+            agg.rcftQuotaDrops += st.rcftQuotaDrops;
+            agg.rcftAgedEvictions += st.rcftAgedEvictions;
+            agg.qpcCachePenaltyDrops += st.qpcCachePenaltyDrops;
+            agg.sgAllowPkts += st.sgAllowPkts;
+            agg.sgDropPkts += st.sgDropPkts;
+            agg.nftHits += st.nftHits;
+            agg.nftMisses += st.nftMisses;
+            agg.upcallPkts += st.upcallPkts;
+            agg.upcallDrops += st.upcallDrops;
+
+            std::ostringstream vipOss;
+            vipOss << vnicPtr->GetVip();
+            std::ostringstream pipOss;
+            pipOss << tc->GetHostPip();
+
+            boost::json::array tsArray;
+            for (const auto& smp : vnicPtr->GetThroughputSamples())
+            {
+                tsArray.emplace_back(boost::json::object{{"timeNs", smp.timeNs},
+                                                         {"roceTxBps", smp.roceTxBps},
+                                                         {"roceRxBps", smp.roceRxBps},
+                                                         {"tcpTxBps", smp.tcpTxBps},
+                                                         {"tcpRxBps", smp.tcpRxBps}});
+            }
+
+            jakiroVnicsArray.emplace_back(boost::json::object{
+                {"hostNode", nIdx},
+                {"vnicId", vnicPtr->GetVnicId()},
+                {"name", vnicPtr->GetName()},
+                {"vni", vnicPtr->GetVni()},
+                {"hostPip", pipOss.str()},
+                {"vip", vipOss.str()},
+                {"tcpTxPkts", st.tcpTxPkts},
+                {"tcpTxBytes", st.tcpTxBytes},
+                {"tcpRxPkts", st.tcpRxPkts},
+                {"tcpRxBytes", st.tcpRxBytes},
+                {"roceTxPkts", st.roceTxPkts},
+                {"roceTxBytes", st.roceTxBytes},
+                {"roceRxPkts", st.roceRxPkts},
+                {"roceRxBytes", st.roceRxBytes},
+                {"vxlanEncapPkts", st.vxlanEncapPkts},
+                {"vxlanDecapPkts", st.vxlanDecapPkts},
+                {"outerEctMarkedPkts", st.outerEctMarkedPkts},
+                {"innerEcnInheritedPkts", st.innerEcnInheritedPkts},
+                {"rfc6040Drops", st.rfc6040Drops},
+                {"vltHits", st.vltHits},
+                {"vltMisses", st.vltMisses},
+                {"qosPassPkts", st.qosPassPkts},
+                {"qosEcnMarkPkts", st.qosEcnMarkPkts},
+                {"qosDropPkts", st.qosDropPkts},
+                {"txShaperDropPkts", st.txShaperDropPkts},
+                {"rcftHits", st.rcftHits},
+                {"rcftMisses", st.rcftMisses},
+                {"rcftQuotaDrops", st.rcftQuotaDrops},
+                {"rcftAgedEvictions", st.rcftAgedEvictions},
+                {"qpcCachePenaltyDrops", st.qpcCachePenaltyDrops},
+                {"sgAllowPkts", st.sgAllowPkts},
+                {"sgDropPkts", st.sgDropPkts},
+                {"nftHits", st.nftHits},
+                {"nftMisses", st.nftMisses},
+                {"upcallPkts", st.upcallPkts},
+                {"upcallDrops", st.upcallDrops},
+                {"throughputSeries", tsArray}});
+        }
+    }
+    if (hasJakiro)
+    {
+        outputObj["jakiroStatistics"] = boost::json::object{
+            {"summary",
+             boost::json::object{{"tcpTxPkts", agg.tcpTxPkts},
+                                 {"tcpTxBytes", agg.tcpTxBytes},
+                                 {"tcpRxPkts", agg.tcpRxPkts},
+                                 {"tcpRxBytes", agg.tcpRxBytes},
+                                 {"roceTxPkts", agg.roceTxPkts},
+                                 {"roceTxBytes", agg.roceTxBytes},
+                                 {"roceRxPkts", agg.roceRxPkts},
+                                 {"roceRxBytes", agg.roceRxBytes},
+                                 {"vxlanEncapPkts", agg.vxlanEncapPkts},
+                                 {"vxlanDecapPkts", agg.vxlanDecapPkts},
+                                 {"outerEctMarkedPkts", agg.outerEctMarkedPkts},
+                                 {"innerEcnInheritedPkts", agg.innerEcnInheritedPkts},
+                                 {"rfc6040Drops", agg.rfc6040Drops},
+                                 {"vltHits", agg.vltHits},
+                                 {"vltMisses", agg.vltMisses},
+                                 {"qosPassPkts", agg.qosPassPkts},
+                                 {"qosEcnMarkPkts", agg.qosEcnMarkPkts},
+                                 {"qosDropPkts", agg.qosDropPkts},
+                                 {"txShaperDropPkts", agg.txShaperDropPkts},
+                                 {"rcftHits", agg.rcftHits},
+                                 {"rcftMisses", agg.rcftMisses},
+                                 {"rcftQuotaDrops", agg.rcftQuotaDrops},
+                                 {"rcftAgedEvictions", agg.rcftAgedEvictions},
+                                 {"qpcCachePenaltyDrops", agg.qpcCachePenaltyDrops},
+                                 {"sgAllowPkts", agg.sgAllowPkts},
+                                 {"sgDropPkts", agg.sgDropPkts},
+                                 {"nftHits", agg.nftHits},
+                                 {"nftMisses", agg.nftMisses},
+                                 {"upcallPkts", agg.upcallPkts},
+                                 {"upcallDrops", agg.upcallDrops},
+                                 {"nftActiveEntries", totalNftEntries},
+                                 {"rcftActiveEntries", totalRcftEntries},
+                                 {"vltActiveEntries", totalVltEntries},
+                                 {"flatMegaflowActiveEntries", totalFlatEntries}}},
+            {"hosts", jakiroHostsArray},
+            {"vnics", jakiroVnicsArray}};
+    }
+
     // Write the output object to file
     PrettyPrint(ofs, outputObj);
 }
@@ -209,23 +383,35 @@ ConstructAppStatsObj(ApplicationContainer& apps)
 
     // Calculate overall statistics
     overallStatsObj["totalThroughputBitps"] =
-        totalBytes * 8.0 / (finishTime - startTime).GetSeconds();
-    overallStatsObj["totalRetxRatePkt"] = double(totalSentPkts - totalPkts) / totalPkts;
-    overallStatsObj["totalRetxRateByte"] = double(totalSentBytes - totalBytes) / totalBytes;
+        (finishTime > startTime) ? (totalBytes * 8.0 / (finishTime - startTime).GetSeconds()) : 0.0;
+    overallStatsObj["totalRetxRatePkt"] =
+        (totalPkts > 0) ? (double(totalSentPkts - totalPkts) / totalPkts) : 0.0;
+    overallStatsObj["totalRetxRateByte"] =
+        (totalBytes > 0) ? (double(totalSentBytes - totalBytes) / totalBytes) : 0.0;
     overallStatsObj["startTimeNs"] = startTime.GetNanoSeconds();
     overallStatsObj["finishTimeNs"] = finishTime.GetNanoSeconds();
     // Calculate average and percentile FCT
     std::sort(vFct.begin(), vFct.end());
     uint32_t nFct = vFct.size();
-    // Average FCT is calculated by the total FCT / number of flows
-    Time avgFct = std::accumulate(vFct.begin(), vFct.end(), Time(0)) / nFct;
-    Time p95Fct = vFct[0.95 * nFct];
-    Time p99Fct = vFct[0.99 * nFct];
-    Time p999Fct = vFct[0.999 * nFct];
-    overallStatsObj["avgFctNs"] = avgFct.GetNanoSeconds();
-    overallStatsObj["p95FctNs"] = p95Fct.GetNanoSeconds();
-    overallStatsObj["p99FctNs"] = p99Fct.GetNanoSeconds();
-    overallStatsObj["p999FctNs"] = p999Fct.GetNanoSeconds();
+    if (nFct > 0)
+    {
+        // Average FCT is calculated by the total FCT / number of flows
+        Time avgFct = std::accumulate(vFct.begin(), vFct.end(), Time(0)) / nFct;
+        Time p95Fct = vFct[0.95 * nFct];
+        Time p99Fct = vFct[0.99 * nFct];
+        Time p999Fct = vFct[0.999 * nFct];
+        overallStatsObj["avgFctNs"] = avgFct.GetNanoSeconds();
+        overallStatsObj["p95FctNs"] = p95Fct.GetNanoSeconds();
+        overallStatsObj["p99FctNs"] = p99Fct.GetNanoSeconds();
+        overallStatsObj["p999FctNs"] = p999Fct.GetNanoSeconds();
+    }
+    else
+    {
+        overallStatsObj["avgFctNs"] = 0;
+        overallStatsObj["p95FctNs"] = 0;
+        overallStatsObj["p99FctNs"] = 0;
+        overallStatsObj["p999FctNs"] = 0;
+    }
 
     appStatsObj->emplace("overallStatistics", overallStatsObj);
     return appStatsObj;
@@ -720,8 +906,12 @@ ConstructSwitchStats(Ptr<DcTopology> topology,
                     if (GlobalValue::GetValueByNameFailSafe("qlengthRecordInterval", sv))
                         recordInterval = Time(sv.Get());
                     uint32_t nPoints =
-                        ((double)finishTime.GetNanoSeconds() - (double)startTime.GetNanoSeconds()) /
-                        (double)recordInterval.GetNanoSeconds();
+                        (finishTime > startTime && recordInterval.GetNanoSeconds() > 0)
+                            ? static_cast<uint32_t>(
+                                  ((double)finishTime.GetNanoSeconds() -
+                                   (double)startTime.GetNanoSeconds()) /
+                                  (double)recordInterval.GetNanoSeconds())
+                            : 0;
                     while (vQLengthBytes.size() < nPoints)
                     {
                         vQLengthBytes.push_back(0);
@@ -892,8 +1082,12 @@ ConstructPPFCSwitchStats(Ptr<DcTopology> topology,
                     if (GlobalValue::GetValueByNameFailSafe("qlengthRecordInterval", sv))
                         recordInterval = Time(sv.Get());
                     uint32_t nPoints =
-                        ((double)finishTime.GetNanoSeconds() - (double)startTime.GetNanoSeconds()) /
-                        (double)recordInterval.GetNanoSeconds();
+                        (finishTime > startTime && recordInterval.GetNanoSeconds() > 0)
+                            ? static_cast<uint32_t>(
+                                  ((double)finishTime.GetNanoSeconds() -
+                                   (double)startTime.GetNanoSeconds()) /
+                                  (double)recordInterval.GetNanoSeconds())
+                            : 0;
                     while (vQLengthBytes.size() < nPoints)
                     {
                         vQLengthBytes.push_back(0);

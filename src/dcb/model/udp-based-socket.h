@@ -350,6 +350,11 @@ class UdpBasedSocket : public Socket
     virtual void FinishSending();
 
     void SetLocalAddress(Ipv4Address local);
+    void SetCustomLocalVip(Ipv4Address vip);
+    bool HasCustomLocalVip() const
+    {
+        return m_hasCustomLocalVip;
+    }
     virtual Ipv4Address GetLocalAddress() const;
     virtual Ipv4Address GetPeerAddress() const;
     virtual uint32_t GetSrcPort() const;
@@ -387,6 +392,7 @@ class UdpBasedSocket : public Socket
     Ptr<UdpBasedL4Protocol> m_innerProto; //!< the associated UDP L4 protocol
     InnerEndPoint* m_endPoint;            //!< the inner endpoint, the port of this endpoint is qp
     Ipv4Address m_localAddress;           //!< Local address, not used for now, just for debug
+    bool m_hasCustomLocalVip{false};      //!< True if bound to a Jakiro tenant VIP
     Address m_defaultAddress;             //!< Default address, ie, peer address
 
     mutable enum SocketErrno m_errno;              //!< Socket error code
