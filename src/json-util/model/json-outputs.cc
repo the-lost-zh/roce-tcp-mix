@@ -135,9 +135,9 @@ OutputStats(boost::json::object& conf,
     // Construct switch statistics
     boost::json::object switchStatsObj;
     Time startTime =
-        Time(outputObj["overallStatistics"].as_object().find("startTimeNs")->value().as_int64());
+        NanoSeconds(outputObj["overallStatistics"].as_object().find("startTimeNs")->value().as_int64());
     Time finishTime =
-        Time(outputObj["overallStatistics"].as_object().find("finishTimeNs")->value().as_int64());
+        NanoSeconds(outputObj["overallStatistics"].as_object().find("finishTimeNs")->value().as_int64());
     BooleanValue enablePPfc = BooleanValue(false);
     GlobalValue::GetValueByNameFailSafe("PPfcEnabled", enablePPfc);
     if (enablePPfc.Get() == true)
@@ -158,6 +158,7 @@ OutputStats(boost::json::object& conf,
     uint64_t totalRcftEntries = 0;
     uint64_t totalVltEntries = 0;
     uint64_t totalFlatEntries = 0;
+    uint64_t allocatedFlatEntries = 0;
     bool hasJakiro = false;
     for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
     {
@@ -172,6 +173,7 @@ OutputStats(boost::json::object& conf,
             continue;
         }
         hasJakiro = true;
+        tc->FlushThroughputSamples();
         uint32_t hostRcftEntries = 0;
         for (const auto& vnicPtr : tc->GetVnics())
         {
@@ -180,7 +182,10 @@ OutputStats(boost::json::object& conf,
         totalNftEntries += tc->GetNftEntryCount();
         totalRcftEntries += hostRcftEntries;
         totalVltEntries += tc->GetVltTable().Size();
-        totalFlatEntries += tc->GetFlatMegaflowEntryCount();
+        const auto validFlat = tc->GetFlatMegaflowEntryCount();
+        const auto allocatedFlat = tc->GetFlatMegaflowAllocatedCount();
+        totalFlatEntries += validFlat;
+        allocatedFlatEntries += allocatedFlat;
         jakiroHostsArray.emplace_back(boost::json::object{
             {"hostNode", nIdx},
             {"offloadMode",
@@ -191,7 +196,9 @@ OutputStats(boost::json::object& conf,
             {"nftActiveEntries", tc->GetNftEntryCount()},
             {"rcftActiveEntries", hostRcftEntries},
             {"vltActiveEntries", tc->GetVltTable().Size()},
-            {"flatMegaflowActiveEntries", tc->GetFlatMegaflowEntryCount()}});
+            {"flatMegaflowActiveEntries", validFlat},
+            {"flatMegaflowAllocatedEntries", allocatedFlat},
+            {"flatMegaflowPendingEntries", allocatedFlat - validFlat}});
         for (const auto& vnicPtr : tc->GetVnics())
         {
             const JakiroVnicStats& st = vnicPtr->Stats();
@@ -235,6 +242,7 @@ OutputStats(boost::json::object& conf,
             for (const auto& smp : vnicPtr->GetThroughputSamples())
             {
                 tsArray.emplace_back(boost::json::object{{"timeNs", smp.timeNs},
+                                                         {"windowNs", smp.windowNs},
                                                          {"roceTxBps", smp.roceTxBps},
                                                          {"roceRxBps", smp.roceRxBps},
                                                          {"tcpTxBps", smp.tcpTxBps},
@@ -267,6 +275,7 @@ OutputStats(boost::json::object& conf,
                 {"qosEcnMarkPkts", st.qosEcnMarkPkts},
                 {"qosDropPkts", st.qosDropPkts},
                 {"txShaperDropPkts", st.txShaperDropPkts},
+                {"rcftCapacity", vnicPtr->GetRcftCapacity()},
                 {"rcftHits", st.rcftHits},
                 {"rcftMisses", st.rcftMisses},
                 {"rcftQuotaDrops", st.rcftQuotaDrops},
@@ -318,7 +327,9 @@ OutputStats(boost::json::object& conf,
                                  {"nftActiveEntries", totalNftEntries},
                                  {"rcftActiveEntries", totalRcftEntries},
                                  {"vltActiveEntries", totalVltEntries},
-                                 {"flatMegaflowActiveEntries", totalFlatEntries}}},
+                                 {"flatMegaflowActiveEntries", totalFlatEntries},
+                                 {"flatMegaflowAllocatedEntries", allocatedFlatEntries},
+                                 {"flatMegaflowPendingEntries", allocatedFlatEntries - totalFlatEntries}}},
             {"hosts", jakiroHostsArray},
             {"vnics", jakiroVnicsArray}};
     }
@@ -337,14 +348,15 @@ ConstructAppStatsObj(ApplicationContainer& apps)
     // The start time of the first flow and the end time of the last flow
     Time startTime = Simulator::Now();
     Time finishTime = Time(0);
-    // Total bytes of all flows, used to calculate the total throughput rate
-    uint32_t totalPkts = 0;
-    uint64_t totalBytes = 0;
-    uint32_t totalSentPkts = 0;
-    uint64_t totalSentBytes = 0;
-    uint32_t retxCount = 0;
+    uint64_t offeredBytes = 0;
+    uint64_t ackedBytes = 0;
+    uint64_t firstBytes = 0;
+    uint64_t firstPackets = 0;
+    uint64_t retxBytes = 0;
+    uint64_t retxPackets = 0;
     // FCT of all flows, used to calculate the average and percentile FCT
     std::vector<Time> vFct;
+    uint64_t flowCount = 0;
 
     for (uint32_t i = 0; i < apps.GetN(); ++i)
     {
@@ -353,30 +365,18 @@ ConstructAppStatsObj(ApplicationContainer& apps)
             continue;
         auto appStats = app->GetStats();
 
-        // Get variables of the overall statistics
-        startTime = std::min(startTime, appStats->tStart);
-        finishTime = std::max(finishTime, appStats->tFinish);
-        totalPkts += appStats->nTotalSizePkts;
-        totalBytes += appStats->nTotalSizeBytes;
-
-        if (app->GetProtoGroup() == DcbTrafficGenApplication::ProtocolGroup::RoCEv2)
+        for (const auto& pFlowStats : appStats->mFlowStats)
         {
-            totalSentPkts += appStats->nTotalSentPkts;
-            totalSentBytes += appStats->nTotalSentBytes;
-            retxCount += appStats->nRetxCount;
-        }
-        else if (app->GetProtoGroup() == DcbTrafficGenApplication::ProtocolGroup::TCP)
-        {
-            // TCP does not support totalSent and retxCount, o we use the totalSizePkts and
-            // totalSizeBytes to calculate the retx rate, which will be zero.
-            totalSentPkts += appStats->nTotalSizePkts;
-            totalSentBytes += appStats->nTotalSizeBytes;
-        }
-
-        // Per flow statistics (only aggregate FCT over completed flows)
-        auto mFlowStats = appStats->mFlowStats;
-        for (const auto& pFlowStats : mFlowStats)
-        {
+            const auto& flow = *pFlowStats.second;
+            ++flowCount;
+            startTime = std::min(startTime, flow.tStart);
+            finishTime = std::max(finishTime, flow.tFct > Time(0) ? flow.tFinish : Simulator::Now());
+            offeredBytes += flow.nTotalSizeBytes;
+            ackedBytes += flow.nTotalDeliverBytes;
+            firstBytes += flow.nTotalSentBytes - flow.retransmittedBytes;
+            firstPackets += flow.nTotalSentPkts - flow.retransmittedPackets;
+            retxBytes += flow.retransmittedBytes;
+            retxPackets += flow.retransmittedPackets;
             if (pFlowStats.second->tFinish > pFlowStats.second->tStart &&
                 pFlowStats.second->tFct > Time(0))
             {
@@ -386,17 +386,28 @@ ConstructAppStatsObj(ApplicationContainer& apps)
     }
 
     // Calculate overall statistics
+    if (flowCount == 0)
+    {
+        startTime = finishTime = Time(0);
+    }
+    overallStatsObj["offeredPayloadBytes"] = offeredBytes;
+    overallStatsObj["acknowledgedPayloadBytes"] = ackedBytes;
+    overallStatsObj["firstSentPayloadBytes"] = firstBytes;
+    overallStatsObj["firstSentPayloadPackets"] = firstPackets;
+    overallStatsObj["retransmittedPayloadBytes"] = retxBytes;
+    overallStatsObj["retransmittedPayloadPackets"] = retxPackets;
     overallStatsObj["totalThroughputBitps"] =
-        (finishTime > startTime) ? (totalBytes * 8.0 / (finishTime - startTime).GetSeconds()) : 0.0;
-    overallStatsObj["totalRetxRatePkt"] =
-        (totalPkts > 0) ? (double(totalSentPkts - totalPkts) / totalPkts) : 0.0;
-    overallStatsObj["totalRetxRateByte"] =
-        (totalBytes > 0) ? (double(totalSentBytes - totalBytes) / totalBytes) : 0.0;
+        finishTime > startTime ? ackedBytes * 8.0 / (finishTime - startTime).GetSeconds() : 0.0;
+    overallStatsObj["totalRetxRatePkt"] = firstPackets ? double(retxPackets) / firstPackets : 0.0;
+    overallStatsObj["totalRetxRateByte"] = firstBytes ? double(retxBytes) / firstBytes : 0.0;
     overallStatsObj["startTimeNs"] = startTime.GetNanoSeconds();
     overallStatsObj["finishTimeNs"] = finishTime.GetNanoSeconds();
     // Calculate average and percentile FCT
     std::sort(vFct.begin(), vFct.end());
     uint32_t nFct = vFct.size();
+    overallStatsObj["flowCount"] = flowCount;
+    overallStatsObj["completedFlowCount"] = nFct;
+    overallStatsObj["censoredFlowCount"] = flowCount - nFct;
     if (nFct > 0)
     {
         // Average FCT is calculated by the total FCT / number of flows
@@ -465,10 +476,10 @@ ConstructSenderFlowStats(ApplicationContainer& apps, FlowStatsObjMap& mFlowStats
             }
             (*flowStatsObj)["totalSizePkts"] = flowStats->nTotalSizePkts;
             (*flowStatsObj)["totalSizeBytes"] = flowStats->nTotalSizeBytes;
-            if (app->GetProtoGroup() == DcbTrafficGenApplication::ProtocolGroup::RoCEv2)
-            {
-                (*flowStatsObj)["retxCount"] = flowStats->nRetxCount;
-            }
+            (*flowStatsObj)["acknowledgedPayloadBytes"] = flowStats->nTotalDeliverBytes;
+            (*flowStatsObj)["sentPayloadBytes"] = flowStats->nTotalSentBytes;
+            (*flowStatsObj)["retransmittedPayloadBytes"] = flowStats->retransmittedBytes;
+            (*flowStatsObj)["retxCount"] = flowStats->retransmittedPackets;
             const bool completed =
                 (flowStats->tFinish > flowStats->tStart && flowStats->tFct > Time(0));
             (*flowStatsObj)["completed"] = completed;
@@ -924,12 +935,13 @@ ConstructSwitchStats(Ptr<DcTopology> topology,
                         vQLengthBytes.push_back(0);
                     }
                 }
+                queueStatsObj.emplace("queueLengthSampleCount", vQLengthBytes.size());
                 if (vQLengthBytes.size() != 0)
                 {
                     std::sort(vQLengthBytes.begin(), vQLengthBytes.end());
                     uint32_t nQLengthBytes = vQLengthBytes.size();
                     uint32_t avgQLengthBytes =
-                        std::accumulate(vQLengthBytes.begin(), vQLengthBytes.end(), 0) /
+                        std::accumulate(vQLengthBytes.begin(), vQLengthBytes.end(), uint64_t{0}) /
                         nQLengthBytes;
                     uint32_t p25QLengthBytes = vQLengthBytes[0.25 * nQLengthBytes];
                     uint32_t p50QLengthBytes = vQLengthBytes[0.50 * nQLengthBytes];
@@ -1100,12 +1112,13 @@ ConstructPPFCSwitchStats(Ptr<DcTopology> topology,
                         vQLengthBytes.push_back(0);
                     }
                 }
+                queueStatsObj.emplace("queueLengthSampleCount", vQLengthBytes.size());
                 if (vQLengthBytes.size() != 0)
                 {
                     std::sort(vQLengthBytes.begin(), vQLengthBytes.end());
                     uint32_t nQLengthBytes = vQLengthBytes.size();
                     uint32_t avgQLengthBytes =
-                        std::accumulate(vQLengthBytes.begin(), vQLengthBytes.end(), 0) /
+                        std::accumulate(vQLengthBytes.begin(), vQLengthBytes.end(), uint64_t{0}) /
                         nQLengthBytes;
                     uint32_t p95QLengthBytes = vQLengthBytes[0.95 * nQLengthBytes];
                     uint32_t p99QLengthBytes = vQLengthBytes[0.99 * nQLengthBytes];

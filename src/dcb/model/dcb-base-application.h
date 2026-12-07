@@ -41,6 +41,8 @@ namespace ns3
 {
 
 class Socket;
+class TcpHeader;
+class TcpSocketBase;
 
 /**
  * \ingroup dcb
@@ -98,6 +100,13 @@ class DcbBaseApplication : public Application
     {
         const Time startTime;
         Time finishTime;
+        uint64_t tcpAckedBytes{0};
+        uint64_t tcpSentBytes{0};
+        uint64_t tcpRetxBytes{0};
+        uint32_t tcpSentPackets{0};
+        uint32_t tcpRetxPackets{0};
+        SequenceNumber32 tcpNextSeq;
+        SequenceNumber32 tcpAckHead;
         const uint64_t totalBytes;
         uint64_t remainBytes;
         uint32_t destNode;
@@ -134,6 +143,8 @@ class DcbBaseApplication : public Application
      * \param oldValue The old value of UnackSequence
      * \param newValue The new value of UnackSequence
      */
+    static void RecordTcpTx(Flow* flow, Ptr<const Packet> packet, const TcpHeader& header,
+                            Ptr<const TcpSocketBase> socket);
     static void TcpFlowEnds(Flow* flow, SequenceNumber32 oldValue, SequenceNumber32 newValue);
 
     typedef std::pair<std::string, Ptr<AttributeValue>> ConfigEntry_t;

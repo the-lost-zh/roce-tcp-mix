@@ -74,6 +74,7 @@ class JakiroTrafficControl : public TrafficControlLayer
         return m_vltTable;
     }
 
+    void FlushThroughputSamples();
     void StartThroughputSampling(Time interval, Time stopTime);
     void StartRcftAgingScanner(Time scanInterval, Time stopTime);
     void ConfigureQpcCacheModel(bool enabled, uint32_t cacheThresholdQps, double alphaThrash = 0.55);
@@ -102,7 +103,8 @@ class JakiroTrafficControl : public TrafficControlLayer
     {
         return m_nftTable.Size();
     }
-    uint32_t GetFlatMegaflowEntryCount() const
+    uint32_t GetFlatMegaflowEntryCount() const;
+    uint32_t GetFlatMegaflowAllocatedCount() const
     {
         return m_flatTable.Size();
     }
@@ -149,6 +151,8 @@ class JakiroTrafficControl : public TrafficControlLayer
     JakiroOffloadMode m_offloadMode{JakiroOffloadMode::SEQUENTIAL_PROACTIVE};
     RnicQpcCacheModel m_qpcCacheModel;
 
+    bool m_samplingEnabled{false};
+    uint64_t m_lastSampleNs{0};
     Time m_sampleInterval{MilliSeconds(1)};
     Time m_sampleStopTime{Seconds(0)};
     EventId m_sampleEvent;

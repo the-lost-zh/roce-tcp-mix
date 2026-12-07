@@ -300,7 +300,8 @@ JakiroMicroTracer::RecordSwitchQueueStage(uint64_t nowNs,
                                           const Ipv4Header& outerOrBareIp,
                                           Ptr<const Packet> ipPayload,
                                           uint32_t queueBytes,
-                                          bool ecnMarked)
+                                          bool ecnMarked,
+                                          bool aboveThreshold)
 {
     if (!s_enabled || !ipPayload)
     {
@@ -345,7 +346,7 @@ JakiroMicroTracer::RecordSwitchQueueStage(uint64_t nowNs,
                 static_cast<uint8_t>(outerOrBareIp.GetEcn()) & 0x03u,
                 meta.innerEcn & 0x03u,
                 std::string(qBuf),
-                ecnMarked ? "MARK_OUTER_CE" : "DEQUEUE_PASS");
+                ecnMarked ? "MARK_OUTER_CE" : (aboveThreshold ? "ECN_THRESHOLD_NO_CHANGE" : "DEQUEUE_PASS"));
 }
 
 void

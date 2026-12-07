@@ -66,8 +66,8 @@ class FifoQueueDiscEcn : public FifoQueueDisc
     {
       public:
         // constructor
-        Stats(Ptr<FifoQueueDiscEcn> qdisc);
-        Ptr<FifoQueueDiscEcn> m_qdisc;
+        Stats();
+        ~Stats();
 
         uint32_t nMaxQLengthBytes;
         uint32_t nMaxQLengthPackets;
@@ -109,7 +109,7 @@ class FifoQueueDiscEcn : public FifoQueueDisc
         EventId m_throughputRecordEvent;
 
         // Recorder function
-        void RecordPktEnqueue(Ptr<Ipv4QueueDiscItem> ipv4Item);
+        void RecordPktEnqueue(Ptr<Ipv4QueueDiscItem> ipv4Item, uint32_t bytes, uint32_t packets);
         void RecordPktDequeue(Ptr<Ipv4QueueDiscItem> ipv4Item);
         // void RecordQLengthDetailed();
         void RecordQLengthIntervalic();

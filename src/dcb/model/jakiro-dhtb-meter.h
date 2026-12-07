@@ -42,7 +42,7 @@ struct alignas(64) TwoColorTokenBucket
     uint64_t lastNs{0};        // Last lazy-refill timestamp (ns)
     uint64_t passCount{0};
     uint64_t exceedCount{0};   // Leaf Yellow or Root Red count
-    uint8_t pad[8]{};
+    uint64_t refillRemainder{0};
 };
 static_assert(sizeof(TwoColorTokenBucket) == 64);
 
@@ -56,7 +56,9 @@ class alignas(64) DhtbMeter
     static constexpr uint64_t DEFAULT_ROOT_BURST_BYTES = 65536ULL;     // 64 KiB
     static constexpr uint64_t DEFAULT_MIN_LEAF_BURST_BYTES = 16384ULL; // 16 KiB
 
-    DhtbMeter();
+    explicit DhtbMeter(uint64_t ceilingBps = 100000000000ULL, double roceWeight = 0.6,
+                       double tcpWeight = 0.4, uint64_t rootBurstBytes = DEFAULT_ROOT_BURST_BYTES,
+                       uint64_t minLeafBurstBytes = DEFAULT_MIN_LEAF_BURST_BYTES);
     ~DhtbMeter() = default;
 
     void Configure(uint64_t ceilingBps,
@@ -64,6 +66,11 @@ class alignas(64) DhtbMeter
                    double tcpWeight,
                    uint64_t rootBurstBytes = DEFAULT_ROOT_BURST_BYTES,
                    uint64_t minLeafBurstBytes = DEFAULT_MIN_LEAF_BURST_BYTES);
+    void Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
+                   uint64_t rootBurstBytes, uint64_t minLeafBurstBytes, uint64_t nowNs);
+
+    double GetRoceWeight() const { return m_roceWeight; }
+    double GetTcpWeight() const { return m_tcpWeight; }
 
     void SetMode(JakiroMeterMode mode)
     {
@@ -110,6 +117,7 @@ class alignas(64) DhtbMeter
     alignas(64) TwoColorTokenBucket m_leafTcp{};  // Leaf Bucket 2: R_{2,assured} = w_TCP * C^i
     alignas(64) TwoColorTokenBucket m_root{};     // Root Bucket:   R_{ceiling}   = C^i
 
+    bool m_initialized{false};
     uint64_t m_ceilingBps{0};
     double m_roceWeight{0.6};
     double m_tcpWeight{0.4};

@@ -717,9 +717,40 @@ DcbBaseApplication::FlowCompletes(Ptr<UdpBasedSocket> socket)
 }
 
 void
+DcbBaseApplication::RecordTcpTx(Flow* flow, Ptr<const Packet> packet, const TcpHeader& header,
+                                Ptr<const TcpSocketBase>)
+{
+    const uint32_t size = packet->GetSize();
+    if (size == 0)
+    {
+        return;
+    }
+    const SequenceNumber32 seq = header.GetSequenceNumber();
+    if (flow->tcpSentPackets == 0)
+    {
+        flow->tcpNextSeq = flow->tcpAckHead = seq;
+    }
+    if (seq < flow->tcpNextSeq)
+    {
+        ++flow->tcpRetxPackets;
+        flow->tcpRetxBytes += std::min<uint32_t>(size, flow->tcpNextSeq - seq);
+    }
+    flow->tcpNextSeq = std::max(flow->tcpNextSeq, seq + size);
+    ++flow->tcpSentPackets;
+    flow->tcpSentBytes += size;
+}
+
+void
 DcbBaseApplication::TcpFlowEnds(Flow* flow, SequenceNumber32 oldValue, SequenceNumber32 newValue)
 {
-    if (newValue.GetValue() >= flow->totalBytes)
+    if (flow->tcpSentPackets == 0 || newValue <= flow->tcpAckHead)
+    {
+        return;
+    }
+    const uint32_t newlyAcked = newValue - flow->tcpAckHead;
+    flow->tcpAckHead = newValue;
+    flow->tcpAckedBytes += std::min<uint64_t>(newlyAcked, flow->totalBytes - flow->tcpAckedBytes);
+    if (flow->tcpAckedBytes == flow->totalBytes && flow->finishTime == Time(0))
     {
         flow->finishTime = Simulator::Now();
     }
@@ -801,6 +832,7 @@ DcbBaseApplication::SetFlowIdentifier(Flow* flow, Ptr<Socket> socket)
         Ptr<TcpSocketBase> tcpSocket = DynamicCast<TcpSocketBase>(socket);
         NS_ASSERT(tcpSocket);
         Address address;
+        tcpSocket->TraceConnectWithoutContext("Tx", MakeBoundCallback(&DcbBaseApplication::RecordTcpTx, flow));
         tcpSocket->GetSockName(address);
         Ipv4Address srcAddr = InetSocketAddress::ConvertFrom(address).GetIpv4();
         uint32_t srcPort = InetSocketAddress::ConvertFrom(address).GetPort();
@@ -874,7 +906,7 @@ DcbBaseApplication::Stats::CollectAndCheck(std::map<Ptr<Socket>, Flow*> flows)
                 nTotalDeliverBytes += roceStats->nTotalDeliverBytes;
                 nRetxCount += roceStats->nRetxCount;
                 tStart = std::min(tStart, roceStats->tStart);
-                tFinish = std::max(tFinish, roceStats->tFinish);
+                tFinish = std::max(tFinish, roceStats->tFct > Time(0) ? roceStats->tFinish : Simulator::Now());
 
                 mFlowStats[flow->flowIdentifier] = roceStats;
                 vFlowStats.push_back(roceStats);
@@ -883,23 +915,32 @@ DcbBaseApplication::Stats::CollectAndCheck(std::map<Ptr<Socket>, Flow*> flows)
         else if (m_app->GetProtoGroup() == ProtocolGroup::TCP)
         {
             const uint64_t effMss = (m_app->m_customMss > 0) ? m_app->m_customMss : MSS;
-            Time effFinish = (flow->finishTime > flow->startTime) ? flow->finishTime : Simulator::Now();
+            const Time effFinish = flow->finishTime;
             nTotalSizePkts += (flow->totalBytes + effMss - 1) / effMss;
             nTotalSizeBytes += flow->totalBytes;
             tStart = std::min(tStart, flow->startTime);
-            tFinish = std::max(tFinish, effFinish);
+            const Time observedUntil = effFinish > flow->startTime ? effFinish : Simulator::Now();
+            tFinish = std::max(tFinish, observedUntil);
 
             std::shared_ptr<RoCEv2Socket::Stats> roceStats =
                 std::make_shared<RoCEv2Socket::Stats>();
             roceStats->nTotalSizePkts = (flow->totalBytes + effMss - 1) / effMss;
             roceStats->nTotalSizeBytes = flow->totalBytes;
+            roceStats->nTotalSentPkts = flow->tcpSentPackets;
+            roceStats->nTotalSentBytes = flow->tcpSentBytes;
+            roceStats->retransmittedPackets = flow->tcpRetxPackets;
+            roceStats->retransmittedBytes = flow->tcpRetxBytes;
+            roceStats->nTotalDeliverBytes = flow->tcpAckedBytes;
+            nTotalDeliverBytes += flow->tcpAckedBytes;
+            nTotalSentBytes += flow->tcpSentBytes;
+            nTotalSentPkts += flow->tcpSentPackets;
             roceStats->tStart = flow->startTime;
             roceStats->tFinish = effFinish;
             roceStats->tFct =
                 (effFinish > flow->startTime) ? (effFinish - flow->startTime) : Time(0);
             roceStats->overallFlowRate =
-                (roceStats->tFct > Time(0))
-                    ? DataRate(roceStats->nTotalSizeBytes * 8.0 / roceStats->tFct.GetSeconds())
+                (observedUntil > flow->startTime)
+                    ? DataRate(flow->tcpAckedBytes * 8.0 / (observedUntil - flow->startTime).GetSeconds())
                     : DataRate(0);
 
             mFlowStats[flow->flowIdentifier] = roceStats;
@@ -908,7 +949,7 @@ DcbBaseApplication::Stats::CollectAndCheck(std::map<Ptr<Socket>, Flow*> flows)
     }
     // Calculate the overall rate
     overallRate = (tFinish > tStart)
-                      ? DataRate(nTotalSizeBytes * 8.0 / (tFinish - tStart).GetSeconds())
+                      ? DataRate(nTotalDeliverBytes * 8.0 / (tFinish - tStart).GetSeconds())
                       : DataRate(0);
 }
 

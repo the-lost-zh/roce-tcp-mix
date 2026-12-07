@@ -338,6 +338,12 @@ RoCEv2Socket::DoSendDataPacket(const DcbTxBuffer::DcbTxBufferItem& item)
                        route);
 
     // Record the statistics
+    // New PSNs are emitted consecutively. Older PSNs are actual retransmissions.
+    if (item.m_psn < m_stats->nTotalSentPkts - m_stats->retransmittedPackets)
+    {
+        ++m_stats->retransmittedPackets;
+        m_stats->retransmittedBytes += payload->GetSize();
+    }
     m_stats->nTotalSentPkts++;
     m_stats->nTotalSentBytes += payload->GetSize();
     // TODO Only payload size is recorded now
@@ -1290,6 +1296,7 @@ DcbTxBuffer::CheckRelease()
     // while (m_frontPsn < TotalSize() && m_acked[m_frontPsn])
     while (m_frontPsn < TotalSize() && m_pktState[m_frontPsn] == TxPacketState::ACK)
     {
+        m_releasedBytes += m_buffer.front().m_payload->GetSize();
         m_buffer.pop_front();
         m_frontPsn++;
     }
@@ -1299,7 +1306,7 @@ DcbTxBuffer::CheckRelease()
         m_txQueue.pop();
     }
     // m_buffer.size() == 0 means all packets have been acked
-    NS_ASSERT_MSG(m_frontPsn == m_buffer.front().m_psn || m_buffer.size() == 0,
+    NS_ASSERT_MSG(m_buffer.empty() || m_frontPsn == m_buffer.front().m_psn,
                   "The buffer's order has broken.");
 }
 
@@ -1349,12 +1356,9 @@ DcbTxBuffer::NextSendPsn()
     // If the top of the txQueue is acked, pop it and check the next one
     if (!m_txQueue.empty())
     {
-        uint32_t nextSendPsn = m_txQueue.top();
-        // while (m_acked[nextSendPsn] && m_txQueue.size() != 0)
-        while (m_pktState[nextSendPsn] == TxPacketState::ACK && m_txQueue.size() != 0)
+        while (!m_txQueue.empty() && m_pktState[m_txQueue.top()] == TxPacketState::ACK)
         {
             m_txQueue.pop();
-            nextSendPsn = m_txQueue.top();
         }
     }
 
@@ -1395,7 +1399,7 @@ DcbTxBuffer::PopNextShouldSend()
 {
     const DcbTxBufferItem& item = PeekNextShouldSend();
     // If there are duplicate PSNs in the buffer, pop them all
-    while (m_txQueue.top() == item.m_psn && m_txQueue.size() != 0)
+    while (!m_txQueue.empty() && m_txQueue.top() == item.m_psn)
     {
         m_txQueue.pop();
     }
@@ -1757,6 +1761,8 @@ RoCEv2Socket::Stats::Stats()
 std::shared_ptr<RoCEv2Socket::Stats>
 RoCEv2Socket::GetStats() const
 {
+    m_stats->nTotalDeliverBytes = m_txBuffer.GetReleasedBytes();
+    m_stats->nTotalDeliverPkts = m_txBuffer.GetFrontPsn();
     m_stats->CollectAndCheck();
 
     // Get the cc's statistics

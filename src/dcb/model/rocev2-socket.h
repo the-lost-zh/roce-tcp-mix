@@ -108,6 +108,7 @@ class DcbTxBuffer : public Object
      * \brief Check if some packets can be released.
      */
     void CheckRelease();
+    uint64_t GetReleasedBytes() const { return m_releasedBytes; }
     /**
      * \brief Return the next psn to be sent. If there is no packet to be sent, return TotalSize().
      */
@@ -247,6 +248,7 @@ class DcbTxBuffer : public Object
     Callback<RoCEv2Header> m_createRocev2HeaderCb;
 
     std::deque<DcbTxBufferItem> m_buffer;
+    uint64_t m_releasedBytes{0};
     uint32_t m_frontPsn; // PSN of the front item in the buffer. Only increase when acked.
     std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<>>
         m_txQueue;             // PSN of the items to be sent
@@ -541,6 +543,8 @@ class RoCEv2Socket : public UdpBasedSocket
         uint64_t nTotalSizeBytes;
         uint32_t nTotalSentPkts; //<! Data pkts sent to lower layer, including retransmission
         uint64_t nTotalSentBytes;
+        uint32_t retransmittedPackets{0};
+        uint64_t retransmittedBytes{0};
         uint32_t nTotalDeliverPkts; //<! Data pkts successfully delivered to peer upper layer
         uint64_t nTotalDeliverBytes;
         /**

@@ -4,6 +4,8 @@
 
 #include "jakiro-vnic.h"
 
+#include "ns3/simulator.h"
+
 #include <algorithm>
 
 namespace ns3
@@ -15,37 +17,27 @@ constexpr int64_t SCALE_SHIFT = 10; // * 1024
 constexpr int64_t DEFAULT_TX_SHAPER_BURST_BYTES = 65536; // 64 KiB
 } // namespace
 
-JakiroVnic::JakiroVnic(const JakiroVnicConfig& cfg)
-    : m_txRcft(cfg.rcftCapacity, cfg.rcQpQuota, cfg.rcftAgingTimeoutNs),
-      m_rxRcft(cfg.rcftCapacity, cfg.rcQpQuota, cfg.rcftAgingTimeoutNs),
+JakiroVnic::JakiroVnic(const JakiroVnicConfig& cfg, bool trackRc)
+    : m_dhtbMeter(cfg.bwCeilingBps, cfg.roceWeight, cfg.tcpWeight, cfg.rootBurstBytes,
+                  cfg.minLeafBurstBytes),
       m_cfg(cfg)
 {
+    SetRcTracking(trackRc);
     m_dhtbMeter.SetMode(cfg.meterMode);
     m_dhtbMeter.SetMarkEcnForTcp(cfg.markEcnForTcp);
-    UpdateBandwidthAndWeights(cfg.bwCeilingBps, cfg.roceWeight, cfg.tcpWeight);
+    m_cfg.roceWeight = m_dhtbMeter.GetRoceWeight();
+    m_cfg.tcpWeight = m_dhtbMeter.GetTcpWeight();
     SetTxShaperBps(cfg.txShaperBps);
 }
 
 void
 JakiroVnic::UpdateBandwidthAndWeights(uint64_t bwCeilingBps, double roceWeight, double tcpWeight)
 {
+    m_dhtbMeter.Configure(bwCeilingBps, roceWeight, tcpWeight, m_cfg.rootBurstBytes,
+                          m_cfg.minLeafBurstBytes, Simulator::Now().GetNanoSeconds());
     m_cfg.bwCeilingBps = bwCeilingBps;
-    double sum = roceWeight + tcpWeight;
-    if (sum > 0.0)
-    {
-        m_cfg.roceWeight = roceWeight / sum;
-        m_cfg.tcpWeight = tcpWeight / sum;
-    }
-    else
-    {
-        m_cfg.roceWeight = 0.5;
-        m_cfg.tcpWeight = 0.5;
-    }
-    m_dhtbMeter.Configure(m_cfg.bwCeilingBps,
-                          m_cfg.roceWeight,
-                          m_cfg.tcpWeight,
-                          m_cfg.rootBurstBytes,
-                          m_cfg.minLeafBurstBytes);
+    m_cfg.roceWeight = m_dhtbMeter.GetRoceWeight();
+    m_cfg.tcpWeight = m_dhtbMeter.GetTcpWeight();
 }
 
 void
@@ -57,11 +49,27 @@ JakiroVnic::SetTxShaperBps(uint64_t txShaperBps)
 }
 
 void
+JakiroVnic::SetRcTracking(bool enabled)
+{
+    if (enabled && !m_rcft)
+    {
+        m_rcft = std::make_unique<RcftTable>(m_cfg.rcftCapacity, m_cfg.rcQpQuota,
+                                             m_cfg.rcftAgingTimeoutNs);
+    }
+    else if (!enabled)
+    {
+        m_rcft.reset();
+    }
+}
+
+void
 JakiroVnic::SetRcQpQuota(uint32_t quota)
 {
     m_cfg.rcQpQuota = quota;
-    m_txRcft.SetQuota(quota);
-    m_rxRcft.SetQuota(quota);
+    if (m_rcft)
+    {
+        m_rcft->SetQuota(quota);
+    }
 }
 
 bool
@@ -135,16 +143,14 @@ JakiroVnic::CheckRcft(const JakiroPktMeta& meta, uint8_t dir, bool enforceQuota,
         key.localVip = meta.dstVip;
         key.remoteVip = meta.srcVip;
     }
-    key.dQpn = meta.dstQpn & 0x00FFFFFFu;
+    key.dQpn = meta.dstQpn & 0x00ffffffu;
     key.vnicId = m_cfg.vnicId;
     key.dir = dir;
-    key.rsvd = 0;
-
-    RcftTable& tbl = (dir == 0) ? m_txRcft : m_rxRcft;
-    tbl.SetQuota(enforceQuota ? m_cfg.rcQpQuota : 0xFFFFFFFFu);
+    m_rcft->SetQuota(enforceQuota ? m_cfg.rcQpQuota : UINT32_MAX);
 
     uint64_t aged = 0;
-    RcftResult res = tbl.ProcessPacket(key, meta.wireBytes, nowNs, aged);
+    RcftResult res = m_rcft->ProcessPacket(key, meta.wireBytes, nowNs, aged,
+                                          meta.srcQpn & 0x00ffffffu, !enforceQuota);
     if (enforceQuota)
     {
         m_stats.rcftAgedEvictions += aged;
@@ -167,7 +173,7 @@ JakiroVnic::CheckRcft(const JakiroPktMeta& meta, uint8_t dir, bool enforceQuota,
 uint64_t
 JakiroVnic::EvictExpiredRcft(uint64_t nowNs)
 {
-    uint64_t ev = m_txRcft.EvictExpired(nowNs) + m_rxRcft.EvictExpired(nowNs);
+    uint64_t ev = m_rcft ? m_rcft->EvictExpired(nowNs) : 0;
     m_stats.rcftAgedEvictions += ev;
     return ev;
 }
@@ -175,7 +181,7 @@ JakiroVnic::EvictExpiredRcft(uint64_t nowNs)
 uint32_t
 JakiroVnic::GetActiveRcQpCount() const
 {
-    return std::max<uint32_t>(m_txRcft.GetActiveCount(), m_rxRcft.GetActiveCount());
+    return GetTotalRcftEntryCount();
 }
 
 void
@@ -230,6 +236,7 @@ JakiroVnic::SampleThroughputWindow(uint64_t nowNs, uint64_t windowNs)
     const double scale = 8.0e9 / static_cast<double>(windowNs);
     JakiroThroughputSample s;
     s.timeNs = nowNs;
+    s.windowNs = windowNs;
     s.roceTxBps = static_cast<double>(m_winRoceTxBytes) * scale;
     s.roceRxBps = static_cast<double>(m_winRoceRxBytes) * scale;
     s.tcpTxBps = static_cast<double>(m_winTcpTxBytes) * scale;

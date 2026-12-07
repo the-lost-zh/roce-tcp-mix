@@ -169,6 +169,19 @@ IsJakiroActive(const JakiroConfigFlags& flags, const boost::json::object& config
            HasJakiroQpcModelConfig(configObj);
 }
 
+bool
+ShouldPreserveSwitchEcn(const boost::json::object& configObj)
+{
+    if (!IsJakiroActive(ParseJakiroFlags(configObj), configObj))
+    {
+        return false;
+    }
+    bool preserve = false;
+    JsonCallIfExistsBool(configObj.at("jakiroConfig").as_object(), "preserveSwitchEcnConfig",
+                         [&preserve](bool value) { preserve = value; });
+    return preserve;
+}
+
 [[maybe_unused]] static void
 InstallFlowControl(const boost::json::object& fcConfig,
                    Ptr<DcTopology> topology,
@@ -586,7 +599,7 @@ BuildTopology(boost::json::object& configObj)
 
         // 1. Optional MTU configuration (default 4096B when M1 VXLAN is enabled)
         uint16_t targetMtu = jakiroFlags.enableM1Vxlan ? 4096 : 0;
-        if (jObj.find("mtu") != jObj.end())
+        if (jakiroFlags.enableM1Vxlan && jObj.find("mtu") != jObj.end())
         {
             targetMtu = static_cast<uint16_t>(ConvertToUint(jObj.find("mtu")->value()));
         }
@@ -824,11 +837,14 @@ BuildTopology(boost::json::object& configObj)
             Ipv4Address hostPip = ipv4->GetAddress(1, 0).GetLocal();
             tc->SetConfigFlags(jakiroFlags);
             tc->SetHostPip(hostPip);
-            tc->ConfigureM4Offload(offloadMode, upcallSlowPathBps, upcallPerFlowDelayNs);
+            if (jakiroFlags.enableM4SgNft)
+            {
+                tc->ConfigureM4Offload(offloadMode, upcallSlowPathBps, upcallPerFlowDelayNs);
+            }
         }
 
         // Load static initial Security Group rules if specified
-        if (jObj.find("sgRules") != jObj.end() && jObj.find("sgRules")->value().is_array())
+        if (jakiroFlags.enableM4SgNft && jObj.find("sgRules") != jObj.end() && jObj.find("sgRules")->value().is_array())
         {
             for (const auto& rVal : jObj.find("sgRules")->value().as_array())
             {
@@ -1003,16 +1019,20 @@ BuildTopology(boost::json::object& configObj)
         }
 
         // 4. Populate VLT on all hosts, host VIP routes, and DcTopology VIP delay entries
-        auto vltSnap = std::make_shared<VltTable::SnapshotMap>();
-        for (const auto& vInfo : allVnics)
+        std::shared_ptr<VltTable::SnapshotMap> vltSnap;
+        if (jakiroFlags.enableM1Vxlan)
         {
-            VltRecord rec;
-            rec.dstVip = vInfo.vip.Get();
-            rec.hostPip = vInfo.hostPip.Get();
-            rec.vni = vInfo.vni;
-            vInfo.innerMac.CopyTo(rec.dstMac);
-            rec.valid = 1;
-            (*vltSnap)[rec.dstVip] = rec;
+            vltSnap = std::make_shared<VltTable::SnapshotMap>();
+            for (const auto& vInfo : allVnics)
+            {
+                VltRecord rec{};
+                rec.dstVip = vInfo.vip.Get();
+                rec.hostPip = vInfo.hostPip.Get();
+                rec.vni = vInfo.vni;
+                vInfo.innerMac.CopyTo(rec.dstMac);
+                rec.valid = 1;
+                (*vltSnap)[rec.dstVip] = rec;
+            }
         }
 
         for (uint32_t srcIdx = 0; srcIdx < topology->GetNNodes(); ++srcIdx)
@@ -1122,6 +1142,12 @@ BuildTopology(boost::json::object& configObj)
                 const boost::json::object& evObj = evVal.as_object();
                 Time evTime = Time(JsonGetStringOrRaise(evObj, "time", "event missing time"));
                 std::string evType = JsonGetStringOrRaise(evObj, "type", "event missing type");
+                if ((!jakiroFlags.enableM4SgNft && (evType == "addSgRule" || evType == "upsertSgRule" ||
+                                                     evType == "removeSgRule")) ||
+                    (!jakiroFlags.enableM2Dhtb && evType == "updateVnicQoS"))
+                {
+                    continue;
+                }
                 if (evType == "addSgRule" || evType == "upsertSgRule")
                 {
                     const boost::json::object& rSource =

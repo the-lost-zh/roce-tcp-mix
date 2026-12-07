@@ -4,8 +4,12 @@
 
 #include "jakiro-dhtb-meter.h"
 
+#include "ns3/simulator.h"
+
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 
 namespace ns3
 {
@@ -15,99 +19,67 @@ namespace
 constexpr int64_t TB_SCALE_SHIFT = 10; // 1/1024 Byte fixed-point
 } // namespace
 
-DhtbMeter::DhtbMeter()
+DhtbMeter::DhtbMeter(uint64_t ceilingBps, double roceWeight, double tcpWeight,
+                     uint64_t rootBurstBytes, uint64_t minLeafBurstBytes)
 {
-    Configure(100000000000ULL, 0.6, 0.4);
+    Configure(ceilingBps, roceWeight, tcpWeight, rootBurstBytes, minLeafBurstBytes);
 }
 
 void
-DhtbMeter::Configure(uint64_t ceilingBps,
-                     double roceWeight,
-                     double tcpWeight,
-                     uint64_t rootBurstBytes,
-                     uint64_t minLeafBurstBytes)
+DhtbMeter::Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
+                     uint64_t rootBurstBytes, uint64_t minLeafBurstBytes)
 {
+    Configure(ceilingBps, roceWeight, tcpWeight, rootBurstBytes, minLeafBurstBytes,
+              Simulator::Now().GetNanoSeconds());
+}
+
+void
+DhtbMeter::Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
+                     uint64_t rootBurstBytes, uint64_t minLeafBurstBytes, uint64_t nowNs)
+{
+    constexpr uint64_t maxBurst = std::numeric_limits<int64_t>::max() >> TB_SCALE_SHIFT;
+    if (rootBurstBytes > maxBurst || minLeafBurstBytes > maxBurst ||
+        !std::isfinite(roceWeight) || !std::isfinite(tcpWeight) || roceWeight < 0 || tcpWeight < 0)
+    {
+        throw std::invalid_argument("Invalid DHTB burst depth or class weight");
+    }
+    const long double sum = static_cast<long double>(roceWeight) + tcpWeight;
     m_ceilingBps = ceilingBps;
-    double sum = roceWeight + tcpWeight;
-    if (sum > 0.0)
-    {
-        m_roceWeight = roceWeight / sum;
-        m_tcpWeight = tcpWeight / sum;
-    }
-    else
-    {
-        m_roceWeight = 0.5;
-        m_tcpWeight = 0.5;
-    }
-
-    m_rootBurstBytes = std::max<uint64_t>(4096ULL, rootBurstBytes);
-    m_minLeafBurstBytes = std::max<uint64_t>(4096ULL, minLeafBurstBytes);
-
-    if (ceilingBps == 0)
-    {
-        m_root.rateBps = 0;
-        m_root.burstScaled = 0;
-        m_root.minFloorScaled = 0;
-        m_root.tokensScaled = 0;
-
-        m_leafRoce.rateBps = 0;
-        m_leafRoce.burstScaled = 0;
-        m_leafRoce.minFloorScaled = 0;
-        m_leafRoce.tokensScaled = 0;
-
-        m_leafTcp.rateBps = 0;
-        m_leafTcp.burstScaled = 0;
-        m_leafTcp.minFloorScaled = 0;
-        m_leafTcp.tokensScaled = 0;
-        return;
-    }
-
-    const int64_t rootBurstSc = static_cast<int64_t>(m_rootBurstBytes) << TB_SCALE_SHIFT;
-    const uint64_t roceLeafBurstB = std::max<uint64_t>(
-        m_minLeafBurstBytes,
-        static_cast<uint64_t>(std::llround(m_roceWeight * static_cast<double>(m_rootBurstBytes))));
-    const uint64_t tcpLeafBurstB = std::max<uint64_t>(
-        m_minLeafBurstBytes,
-        static_cast<uint64_t>(std::llround(m_tcpWeight * static_cast<double>(m_rootBurstBytes))));
-
-    const int64_t roceBurstSc = static_cast<int64_t>(roceLeafBurstB) << TB_SCALE_SHIFT;
-    const int64_t tcpBurstSc = static_cast<int64_t>(tcpLeafBurstB) << TB_SCALE_SHIFT;
-
-    m_root.rateBps = ceilingBps;
-    m_root.burstScaled = rootBurstSc;
-    m_root.minFloorScaled = -rootBurstSc;
-    m_root.tokensScaled = std::clamp<int64_t>(m_root.tokensScaled == 0 ? rootBurstSc
-                                                                       : m_root.tokensScaled,
-                                              m_root.minFloorScaled,
-                                              rootBurstSc);
-
-    m_leafRoce.rateBps =
-        static_cast<uint64_t>(std::llround(m_roceWeight * static_cast<double>(ceilingBps)));
-    m_leafRoce.burstScaled = roceBurstSc;
-    m_leafRoce.minFloorScaled = 0;
-    m_leafRoce.tokensScaled =
-        std::clamp<int64_t>(m_leafRoce.tokensScaled == 0 ? roceBurstSc : m_leafRoce.tokensScaled,
-                            0,
-                            roceBurstSc);
-
-    m_leafTcp.rateBps =
-        static_cast<uint64_t>(std::llround(m_tcpWeight * static_cast<double>(ceilingBps)));
-    m_leafTcp.burstScaled = tcpBurstSc;
-    m_leafTcp.minFloorScaled = 0;
-    m_leafTcp.tokensScaled =
-        std::clamp<int64_t>(m_leafTcp.tokensScaled == 0 ? tcpBurstSc : m_leafTcp.tokensScaled,
-                            0,
-                            tcpBurstSc);
+    m_roceWeight = sum > 0 ? roceWeight / sum : 0.5;
+    m_tcpWeight = sum > 0 ? tcpWeight / sum : 0.5;
+    m_rootBurstBytes = std::max<uint64_t>(4096, rootBurstBytes);
+    m_minLeafBurstBytes = std::max<uint64_t>(4096, minLeafBurstBytes);
+    auto configureBucket = [this, nowNs](TwoColorTokenBucket& bucket, uint64_t rate,
+                                         uint64_t burst, bool root) {
+        if (m_initialized)
+        {
+            RefillBucket(bucket, nowNs);
+        }
+        bucket.rateBps = rate;
+        bucket.burstScaled = m_ceilingBps ? static_cast<int64_t>(burst) << TB_SCALE_SHIFT : 0;
+        bucket.minFloorScaled = root ? -bucket.burstScaled : 0;
+        bucket.tokensScaled = m_initialized ? std::clamp(bucket.tokensScaled, bucket.minFloorScaled,
+                                                         bucket.burstScaled) : bucket.burstScaled;
+        if (bucket.tokensScaled == bucket.burstScaled)
+        {
+            bucket.refillRemainder = 0;
+        }
+        bucket.lastNs = std::max(bucket.lastNs, nowNs);
+    };
+    auto weighted = [](uint64_t value, double weight) {
+        return weight >= 1 ? value : static_cast<uint64_t>(std::round(static_cast<long double>(value) * weight));
+    };
+    configureBucket(m_root, ceilingBps, m_rootBurstBytes, true);
+    configureBucket(m_leafRoce, weighted(ceilingBps, m_roceWeight),
+                    std::max(m_minLeafBurstBytes, weighted(m_rootBurstBytes, m_roceWeight)), false);
+    configureBucket(m_leafTcp, weighted(ceilingBps, m_tcpWeight),
+                    std::max(m_minLeafBurstBytes, weighted(m_rootBurstBytes, m_tcpWeight)), false);
+    m_initialized = true;
 }
 
 void
 DhtbMeter::RefillBucket(TwoColorTokenBucket& tb, uint64_t nowNs)
 {
-    if (tb.lastNs == 0)
-    {
-        tb.lastNs = nowNs;
-        return;
-    }
     if (nowNs <= tb.lastNs)
     {
         return;
@@ -119,13 +91,24 @@ DhtbMeter::RefillBucket(TwoColorTokenBucket& tb, uint64_t nowNs)
         return;
     }
 
-    // T <- min(B, T + R * delta_t / 8), in 1/1024 Byte units:
-    // (R * deltaNs / 8e9) * 1024 = R * deltaNs * 128 / 1e9
-    const __int128 addScaled =
-        (static_cast<__int128>(tb.rateBps) * static_cast<__int128>(deltaNs) * 128) / 1000000000LL;
-    const __int128 maxCap = static_cast<__int128>(tb.burstScaled) * 4;
-    const int64_t clampedAdd = static_cast<int64_t>(std::min<__int128>(addScaled, maxCap));
-    tb.tokensScaled = std::min<int64_t>(tb.burstScaled, tb.tokensScaled + clampedAdd);
+    // One fixed-point unit is 1/1024 B, so the exact divisor is 8e9 / 1024.
+    constexpr uint64_t divisor = 7812500;
+    using Wide = unsigned __int128;
+    const Wide product = static_cast<Wide>(tb.rateBps) * deltaNs;
+    const uint64_t fraction = static_cast<uint64_t>(product % divisor) + tb.refillRemainder;
+    const Wide credit = product / divisor + fraction / divisor;
+    const Wide room = static_cast<Wide>(static_cast<__int128>(tb.burstScaled) - tb.tokensScaled);
+    if (credit >= room)
+    {
+        tb.tokensScaled = tb.burstScaled;
+        tb.refillRemainder = 0;
+    }
+    else
+    {
+        tb.tokensScaled = static_cast<int64_t>(static_cast<__int128>(tb.tokensScaled) +
+                                              static_cast<__int128>(credit));
+        tb.refillRemainder = fraction % divisor;
+    }
 }
 
 DhtbDecision
@@ -196,13 +179,13 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta,
         if (meta.streamClass == JakiroStreamClass::ROCEV2)
         {
             m_root.tokensScaled =
-                std::max<int64_t>(m_root.minFloorScaled, m_root.tokensScaled - pktCostScaled);
+                std::max(m_root.minFloorScaled + pktCostScaled, m_root.tokensScaled) - pktCostScaled;
             return DhtbDecision::MARK_ECN;
         }
         if (m_markEcnForTcp && meta.innerEcn != 0)
         {
             m_root.tokensScaled =
-                std::max<int64_t>(m_root.minFloorScaled, m_root.tokensScaled - pktCostScaled);
+                std::max(m_root.minFloorScaled + pktCostScaled, m_root.tokensScaled) - pktCostScaled;
             return DhtbDecision::MARK_ECN;
         }
         return DhtbDecision::DROP;
@@ -255,7 +238,7 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta,
     if (!isGreedy)
     {
         m_root.tokensScaled =
-            std::max<int64_t>(m_root.minFloorScaled, m_root.tokensScaled - pktCostScaled);
+            std::max(m_root.minFloorScaled + pktCostScaled, m_root.tokensScaled) - pktCostScaled;
         return DhtbDecision::PASS;
     }
 
@@ -263,7 +246,7 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta,
     {
         // Mark inner IP ECN_CE and forward packet (consumes ceiling bandwidth)
         m_root.tokensScaled =
-            std::max<int64_t>(m_root.minFloorScaled, m_root.tokensScaled - pktCostScaled);
+            std::max(m_root.minFloorScaled + pktCostScaled, m_root.tokensScaled) - pktCostScaled;
         return DhtbDecision::MARK_ECN;
     }
 
@@ -271,7 +254,7 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta,
     if (m_markEcnForTcp && meta.innerEcn != 0)
     {
         m_root.tokensScaled =
-            std::max<int64_t>(m_root.minFloorScaled, m_root.tokensScaled - pktCostScaled);
+            std::max(m_root.minFloorScaled + pktCostScaled, m_root.tokensScaled) - pktCostScaled;
         return DhtbDecision::MARK_ECN;
     }
     return DhtbDecision::DROP;

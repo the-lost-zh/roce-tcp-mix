@@ -16,10 +16,10 @@ struct RcftKey
 {
     uint32_t localVip{0};  // VIP_i (4B)
     uint32_t remoteVip{0}; // dVIP / peer VIP (4B)
-    uint32_t dQpn{0};      // 24-bit dQPN (4B)
-    uint16_t vnicId{0};    // Owning Jakiro ID (2B)
-    uint8_t dir{0};        // 0=TX, 1=RX (1B)
-    uint8_t rsvd{0};       // 1B -> Total 16 Bytes
+    uint32_t dQpn{0};      // Destination QPN from the packet
+    uint16_t vnicId{0};
+    uint8_t dir{0};        // 0 = TX, 1 = RX
+    uint8_t rsvd{0};
 };
 static_assert(sizeof(RcftKey) == 16);
 
@@ -36,7 +36,8 @@ struct alignas(64) RcftEntry
     uint8_t occupied{0};     // 1B: 0=FREE, 1=ACTIVE, 2=TOMBSTONE
     uint8_t offloaded{0};    // 1B: whether offloaded to HW fast path
     uint16_t flags{0};       // 2B
-    uint8_t pad[8]{};        // 8B -> Total 64 Bytes (1 Cache Line)
+    uint32_t pairedQpn{0};     // Reverse-direction destination QPN
+    uint32_t aliasNext{NIL};   // Next entry in the reverse lookup bucket        // 8B -> Total 64 Bytes (1 Cache Line)
 };
 static_assert(sizeof(RcftEntry) == 64);
 
@@ -86,6 +87,10 @@ class RcftTable
         return m_activeCount;
     }
 
+    uint32_t GetDirectionCount(uint8_t dir) const { return m_directionCount[dir]; }
+
+    uint32_t GetTombstoneCount() const { return m_tombstones; }
+
     uint32_t GetCapacity() const
     {
         return m_capacity;
@@ -98,7 +103,7 @@ class RcftTable
     RcftResult ProcessPacket(const RcftKey& key,
                              uint32_t wireBytes,
                              uint64_t nowNs,
-                             uint64_t& outAgedEvictions);
+                             uint64_t& outAgedEvictions, uint32_t pairedQpn = 0, bool growOnFull = false);
 
     /**
      * Incremental O(k) head scan for expired idle RC flows.
@@ -110,15 +115,24 @@ class RcftTable
     static uint32_t HashKey(const RcftKey& key);
     static bool KeysEqual(const RcftKey& a, const RcftKey& b);
 
+    static RcftKey AliasKey(const RcftEntry& entry);
+    void LinkAlias(uint32_t slot);
+    void UnlinkAlias(uint32_t slot);
+    void Rebuild(uint32_t capacity);
+    void Retire(uint32_t slot);
     void LruAppendTail(uint32_t idx);
     void LruUnlink(uint32_t idx);
     void LruMoveToTail(uint32_t idx);
 
     std::vector<RcftEntry> m_entries;
+    std::vector<RcftEntry> m_scratch;
+    std::vector<uint32_t> m_aliasHeads;
+    uint32_t m_tombstones{0};
     uint32_t m_capacity{DEFAULT_CAPACITY};
     uint32_t m_mask{DEFAULT_CAPACITY - 1};
     uint32_t m_quota{1000};
     uint32_t m_activeCount{0};
+    uint32_t m_directionCount[2]{};
     uint64_t m_agingTimeoutNs{DEFAULT_AGING_NS};
 
     uint32_t m_lruHead{RcftEntry::NIL}; // Oldest active entry

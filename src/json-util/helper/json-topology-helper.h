@@ -57,6 +57,8 @@ namespace ns3
 namespace json_util
 {
 
+bool ShouldPreserveSwitchEcn(const boost::json::object& configObj);
+
 Ptr<DcTopology> BuildTopology(boost::json::object& configObj);
 
 }

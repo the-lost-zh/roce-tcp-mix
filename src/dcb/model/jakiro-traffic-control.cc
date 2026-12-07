@@ -65,10 +65,20 @@ JakiroTrafficControl::DoDispose()
     TrafficControlLayer::DoDispose();
 }
 
+uint32_t
+JakiroTrafficControl::GetFlatMegaflowEntryCount() const
+{
+    return m_flatTable.ValidOffloadedSize(Simulator::Now().GetNanoSeconds());
+}
+
 void
 JakiroTrafficControl::SetConfigFlags(const JakiroConfigFlags& flags)
 {
     m_flags = flags;
+    for (auto& vnic : m_vnics)
+    {
+        vnic->SetRcTracking(flags.enabled && (flags.enableM3Rcft || m_qpcCacheModel.IsEnabled()));
+    }
 }
 
 uint16_t
@@ -77,7 +87,7 @@ JakiroTrafficControl::AddVnic(const JakiroVnicConfig& cfg)
     uint16_t idx = static_cast<uint16_t>(m_vnics.size());
     JakiroVnicConfig copyCfg = cfg;
     copyCfg.vnicId = idx;
-    m_vnics.push_back(std::make_unique<JakiroVnic>(copyCfg));
+    m_vnics.push_back(std::make_unique<JakiroVnic>(copyCfg, m_flags.enabled && (m_flags.enableM3Rcft || m_qpcCacheModel.IsEnabled())));
     m_vipToVnicIdx[copyCfg.vip.Get()] = idx;
     return idx;
 }
@@ -120,6 +130,8 @@ JakiroTrafficControl::StartThroughputSampling(Time interval, Time stopTime)
     {
         return;
     }
+    m_samplingEnabled = true;
+    m_lastSampleNs = Simulator::Now().GetNanoSeconds();
     m_sampleInterval = interval;
     m_sampleStopTime = stopTime;
     if (m_sampleEvent.IsRunning())
@@ -130,14 +142,25 @@ JakiroTrafficControl::StartThroughputSampling(Time interval, Time stopTime)
 }
 
 void
-JakiroTrafficControl::DoSampleTick()
+JakiroTrafficControl::FlushThroughputSamples()
 {
     const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
-    const uint64_t winNs = m_sampleInterval.GetNanoSeconds();
+    if (!m_samplingEnabled || nowNs <= m_lastSampleNs)
+    {
+        return;
+    }
+    const uint64_t winNs = nowNs - m_lastSampleNs;
+    m_lastSampleNs = nowNs;
     for (auto& vnic : m_vnics)
     {
         vnic->SampleThroughputWindow(nowNs, winNs);
     }
+}
+
+void
+JakiroTrafficControl::DoSampleTick()
+{
+    FlushThroughputSamples();
     if (m_sampleStopTime == Time(0) || Simulator::Now() + m_sampleInterval <= m_sampleStopTime)
     {
         m_sampleEvent =
@@ -189,6 +212,10 @@ JakiroTrafficControl::ConfigureQpcCacheModel(bool enabled,
                                              double alphaThrash)
 {
     m_qpcCacheModel.Configure(enabled, cacheThresholdQps, alphaThrash);
+    for (auto& vnic : m_vnics)
+    {
+        vnic->SetRcTracking(m_flags.enabled && (m_flags.enableM3Rcft || m_qpcCacheModel.IsEnabled()));
+    }
 }
 
 uint32_t
@@ -852,7 +879,7 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
     if (meta.isVxlan)
     {
         bool rfc6040Drop = false;
-        bool ceInherited = JakiroParser::InheritEcnToInner(meta.outerEcn, innerIp, rfc6040Drop);
+        const bool ecnChanged = JakiroParser::InheritEcnToInner(meta.outerEcn, innerIp, rfc6040Drop);
         if (rfc6040Drop)
         {
             if (dstVnic)
@@ -874,10 +901,10 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
             }
             return;
         }
-        if (ceInherited)
+        if (ecnChanged)
         {
             innerIpModified = true;
-            meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
+            meta.innerEcn = static_cast<uint8_t>(innerIp.GetEcn());
             if (dstVnic)
             {
                 dstVnic->Stats().innerEcnInheritedPkts++;
@@ -896,7 +923,7 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
                                                meta.outerEcn,
                                                meta.innerEcn,
                                                vniBuf,
-                                               ceInherited ? "INHERIT_CE" : "KEEP_INNER_ECN",
+                                               !ecnChanged ? "KEEP_INNER_ECN" : (innerIp.GetEcn() == Ipv4Header::ECN_CE ? "INHERIT_CE" : "INHERIT_ECT1"),
                                                workPkt);
         }
     }

@@ -55,7 +55,7 @@ class JakiroParser
     /**
      * Step (4') in Figure 2(b): inherit ECN from outer IP header to inner IP header on RX
      * prior to reaching DHTB. Sets rfc6040Drop = true if outer is CE and inner is Not-ECT.
-     * Returns true if CE was inherited onto inner IP.
+     * Returns true when decapsulation changes the inner ECN codepoint.
      */
     static bool InheritEcnToInner(uint8_t outerEcn, Ipv4Header& innerIp, bool& rfc6040Drop);
 

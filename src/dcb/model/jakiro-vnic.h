@@ -14,6 +14,7 @@
 #include "ns3/nstime.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,7 @@ struct JakiroVnicStats
 struct JakiroThroughputSample
 {
     uint64_t timeNs{0};
+    uint64_t windowNs{0};
     double roceTxBps{0.0};
     double roceRxBps{0.0};
     double tcpTxBps{0.0};
@@ -102,7 +104,9 @@ struct JakiroVnicConfig
 class alignas(64) JakiroVnic
 {
   public:
-    explicit JakiroVnic(const JakiroVnicConfig& cfg);
+    explicit JakiroVnic(const JakiroVnicConfig& cfg, bool trackRc = true);
+    void SetRcTracking(bool enabled);
+    uint32_t GetRcftCapacity() const { return m_rcft ? m_rcft->GetCapacity() : 0; }
     ~JakiroVnic() = default;
 
     uint16_t GetVnicId() const
@@ -185,11 +189,11 @@ class alignas(64) JakiroVnic
     uint32_t GetActiveRcQpCount() const;
     uint32_t GetTotalRcftEntryCount() const
     {
-        return m_txRcft.GetActiveCount() + m_rxRcft.GetActiveCount();
+        return m_rcft ? m_rcft->GetActiveCount() : 0;
     }
     uint32_t GetDirRcftActiveCount(uint8_t dir) const
     {
-        return (dir == 0) ? m_txRcft.GetActiveCount() : m_rxRcft.GetActiveCount();
+        return m_rcft ? m_rcft->GetDirectionCount(dir) : 0;
     }
 
     DhtbMeter& GetDhtbMeter()
@@ -227,8 +231,7 @@ class alignas(64) JakiroVnic
 
   private:
     alignas(64) DhtbMeter m_dhtbMeter{};
-    RcftTable m_txRcft;
-    RcftTable m_rxRcft;
+    std::unique_ptr<RcftTable> m_rcft;
     JakiroVnicConfig m_cfg;
     JakiroVnicStats m_stats{};
 

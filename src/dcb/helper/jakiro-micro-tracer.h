@@ -68,7 +68,8 @@ class JakiroMicroTracer
                                        const Ipv4Header& outerOrBareIp,
                                        Ptr<const Packet> ipPayload,
                                        uint32_t queueBytes,
-                                       bool ecnMarked);
+                                       bool ecnMarked,
+                                       bool aboveThreshold);
 
     static void RecordCustomEvent(uint64_t nowNs,
                                   uint32_t nodeId,

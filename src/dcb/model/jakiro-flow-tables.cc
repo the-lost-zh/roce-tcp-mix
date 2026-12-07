@@ -14,15 +14,12 @@ namespace ns3
 // VltTable (③ VLT)
 // ============================================================================
 
-VltTable::VltTable()
-    : m_snapshot(std::make_shared<SnapshotMap>())
-{
-}
+VltTable::VltTable() = default;
 
 void
 VltTable::UpsertRecord(const VltRecord& rec)
 {
-    auto next = std::make_shared<SnapshotMap>(*m_snapshot);
+    auto next = m_snapshot ? std::make_shared<SnapshotMap>(*m_snapshot) : std::make_shared<SnapshotMap>();
     (*next)[rec.dstVip] = rec;
     m_snapshot = std::move(next);
 }
@@ -39,6 +36,10 @@ VltTable::ReplaceSnapshot(std::shared_ptr<const SnapshotMap> newSnap)
 const VltRecord*
 VltTable::Lookup(uint32_t dstVip) const
 {
+    if (!m_snapshot)
+    {
+        return nullptr;
+    }
     const SnapshotMap& snap = *m_snapshot;
     auto it = snap.find(dstVip);
     if (it == snap.end() || it->second.valid == 0)
@@ -51,7 +52,7 @@ VltTable::Lookup(uint32_t dstVip) const
 uint32_t
 VltTable::Size() const
 {
-    return static_cast<uint32_t>(m_snapshot->size());
+    return m_snapshot ? static_cast<uint32_t>(m_snapshot->size()) : 0;
 }
 
 // ============================================================================
@@ -69,7 +70,7 @@ SgRuleList::ExtractProto(const JakiroPktMeta& meta)
     {
         return PROTO_TCP;
     }
-    return PROTO_UDP;
+    return meta.innerProtocol;
 }
 
 uint32_t

@@ -76,7 +76,7 @@ FifoQueueDiscEcn::FifoQueueDiscEcn()
     m_rng->SetAttribute("Min", DoubleValue(0.0));
     m_rng->SetAttribute("Max", DoubleValue(1.0));
 
-    m_stats = std::make_shared<Stats>(this);
+    m_stats = std::make_shared<Stats>();
 }
 
 FifoQueueDiscEcn::~FifoQueueDiscEcn()
@@ -103,7 +103,7 @@ FifoQueueDiscEcn::DoEnqueue(Ptr<QueueDiscItem> item)
     NS_LOG_LOGIC("Number packets " << GetInternalQueue(0)->GetNPackets());
     NS_LOG_LOGIC("Number bytes " << GetInternalQueue(0)->GetNBytes());
 
-    m_stats->RecordPktEnqueue(DynamicCast<Ipv4QueueDiscItem>(item));
+    m_stats->RecordPktEnqueue(DynamicCast<Ipv4QueueDiscItem>(item), GetNBytes(), GetNPackets());
 
     return retval;
 }
@@ -117,11 +117,11 @@ FifoQueueDiscEcn::DoDequeue()
 
     Ptr<Ipv4QueueDiscItem> ipv4Item = DynamicCast<Ipv4QueueDiscItem>(item);
     bool ecnMarked = false;
-    if (ipv4Item && CheckShouldMarkECN(ipv4Item))
+    const bool aboveThreshold = ipv4Item && CheckShouldMarkECN(ipv4Item);
+    if (aboveThreshold && ipv4Item->GetHeader().GetEcn() != Ipv4Header::ECN_CE && ipv4Item->Mark())
     {
         NS_LOG_DEBUG("Switch " << Simulator::GetContext()
                                << " FifoQueueDiscEcn marks ECN on packet");
-        ipv4Item->Mark();
         m_stats->RecordEcn(ipv4Item);
         ecnMarked = true;
     }
@@ -133,7 +133,7 @@ FifoQueueDiscEcn::DoDequeue()
             ipv4Item->GetHeader(),
             ipv4Item->GetPacket(),
             GetNBytes() + ipv4Item->GetPacket()->GetSize(),
-            ecnMarked);
+            ecnMarked, aboveThreshold);
     }
 
     if (!item)
@@ -193,9 +193,14 @@ FifoQueueDiscEcn::GetStatsWithoutCollect() const
     return m_stats;
 }
 
-FifoQueueDiscEcn::Stats::Stats(Ptr<FifoQueueDiscEcn> qdisc)
-    : m_qdisc(qdisc),
-      nMaxQLengthBytes(0),
+FifoQueueDiscEcn::Stats::~Stats()
+{
+    m_qlengthRecordEvent.Cancel();
+    m_throughputRecordEvent.Cancel();
+}
+
+FifoQueueDiscEcn::Stats::Stats()
+    : nMaxQLengthBytes(0),
       nMaxQLengthPackets(0),
       nTotalQLengthBytes(0),
       nBackgroundQLengthBytes(0),
@@ -271,10 +276,10 @@ FifoQueueDiscEcn::Stats::CheckWhetherBackgroundCongestion(Ptr<Ipv4QueueDiscItem>
 }
 
 void
-FifoQueueDiscEcn::Stats::RecordPktEnqueue(Ptr<Ipv4QueueDiscItem> ipv4Item)
+FifoQueueDiscEcn::Stats::RecordPktEnqueue(Ptr<Ipv4QueueDiscItem> ipv4Item, uint32_t bytes, uint32_t packets)
 {
-    nMaxQLengthBytes = std::max(nMaxQLengthBytes, m_qdisc->GetNBytes());
-    nMaxQLengthPackets = std::max(nMaxQLengthPackets, m_qdisc->GetNPackets());
+    nMaxQLengthBytes = std::max(nMaxQLengthBytes, bytes);
+    nMaxQLengthPackets = std::max(nMaxQLengthPackets, packets);
 
     nTotalQLengthBytes += ipv4Item->GetSize() + m_extraEgressHeaderSize;
     // Record the queuelength of the background congestion control algorithm

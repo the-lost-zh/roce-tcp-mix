@@ -25,6 +25,7 @@ struct JakiroPktMeta
     JakiroStreamClass streamClass{JakiroStreamClass::OTHER};
     uint8_t outerEcn{0};
     uint8_t innerEcn{0};
+    uint8_t innerProtocol{0};
     uint8_t bthOpcode{0};
     uint8_t tcpFlags{0};
     uint16_t vnicId{0};

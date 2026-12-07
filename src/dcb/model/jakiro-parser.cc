@@ -35,6 +35,7 @@ ParseInnerL4Bytes(const uint8_t* l4Buf,
                   uint8_t innerProto,
                   JakiroPktMeta& meta)
 {
+    meta.innerProtocol = innerProto;
     if (innerProto == JakiroParser::IP_PROTO_TCP)
     {
         if (availL4Len < 20 || fullL4PktLen < 20)
@@ -261,26 +262,31 @@ JakiroParser::InheritEcnToInner(uint8_t outerEcn, Ipv4Header& innerIp, bool& rfc
         innerIp.SetEcn(Ipv4Header::ECN_CE);
         return changed;
     }
+    if ((outerEcn & 3u) == Ipv4Header::ECN_ECT1 && innerIp.GetEcn() == Ipv4Header::ECN_ECT0)
+    {
+        innerIp.SetEcn(Ipv4Header::ECN_ECT1);
+        return true;
+    }
     return false;
 }
 
 uint16_t
 JakiroParser::ComputeVxlanUdpSrcPort(const JakiroPktMeta& meta)
 {
-    uint32_t key[4];
-    key[0] = meta.srcVip;
-    key[1] = meta.dstVip;
-    if (meta.streamClass == JakiroStreamClass::ROCEV2)
+    const bool roce = meta.streamClass == JakiroStreamClass::ROCEV2;
+    const uint32_t fields[] = {meta.srcVip, meta.dstVip, roce ? meta.srcQpn : meta.srcPort,
+                               roce ? meta.dstQpn : meta.dstPort};
+    uint8_t key[17];
+    unsigned pos = 0;
+    for (uint32_t field : fields)
     {
-        key[2] = meta.srcQpn;
-        key[3] = meta.dstQpn;
+        key[pos++] = static_cast<uint8_t>(field >> 24);
+        key[pos++] = static_cast<uint8_t>(field >> 16);
+        key[pos++] = static_cast<uint8_t>(field >> 8);
+        key[pos++] = static_cast<uint8_t>(field);
     }
-    else
-    {
-        key[2] = meta.srcPort;
-        key[3] = meta.dstPort;
-    }
-    uint32_t h = Hash32(reinterpret_cast<const char*>(key), sizeof(key));
+    key[pos] = meta.innerProtocol;
+    const uint32_t h = Hash32(reinterpret_cast<const char*>(key), sizeof(key));
     return static_cast<uint16_t>(VXLAN_SRC_PORT_MIN + (h % VXLAN_SRC_PORT_SPAN));
 }
 
