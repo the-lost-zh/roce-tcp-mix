@@ -168,7 +168,10 @@ class alignas(64) JakiroVnic
     /**
      * M2 RX Pipeline Stage (5): 3-node DHTB / STB metering and selective feedback.
      */
-    DhtbDecision MeterRxPacket(const JakiroPktMeta& meta, uint64_t nowNs);
+    DhtbDecision MeterRxPacket(const JakiroPktMeta& meta,
+                               uint64_t nowNs,
+                               TbTagColor* outLeafColor = nullptr,
+                               TbTagColor* outRootColor = nullptr);
 
     /**
      * M3 Pipeline Stage (2): RCFT lookup & RC QP quota check (dir: 0=TX, 1=RX).
@@ -183,6 +186,10 @@ class alignas(64) JakiroVnic
     uint32_t GetTotalRcftEntryCount() const
     {
         return m_txRcft.GetActiveCount() + m_rxRcft.GetActiveCount();
+    }
+    uint32_t GetDirRcftActiveCount(uint8_t dir) const
+    {
+        return (dir == 0) ? m_txRcft.GetActiveCount() : m_rxRcft.GetActiveCount();
     }
 
     DhtbMeter& GetDhtbMeter()

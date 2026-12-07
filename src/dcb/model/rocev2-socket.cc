@@ -585,6 +585,15 @@ RoCEv2Socket::HandleDataPacket(Ptr<Packet> packet,
                                                           srcQP,
                                                           flowInfoIter->second.GetExpectedPsn(),
                                                           ackPayloadSize);
+        SocketIpTosTag tosTag;
+        uint8_t dataPktTos = header.GetTos();
+        uint8_t nackTos = std::max((GetIpTos() & 0xfc), (dataPktTos & 0xfc));
+        if (m_sockState->m_receivedEcn)
+        {
+            nackTos = (nackTos & 0xfc) | Ipv4Header::EcnType::ECN_CE;
+        }
+        tosTag.SetTos(nackTos);
+        nack->AddPacketTag(tosTag);
 
         if (m_retxMode == RoCEv2RetxMode::IRN)
         {
@@ -1765,9 +1774,26 @@ RoCEv2Socket::Stats::CollectAndCheck()
     // NS_ASSERT_MSG(nTotalSizeBytes == nTotalDeliverBytes,
     //               "Total size bytes is not equal to total deliver bytes");
 
-    tFct = tFinish - tStart;
-    // Calculate the overallFlowRate
-    overallFlowRate = DataRate(nTotalSizeBytes * 8.0 / tFct.GetSeconds());
+    if (tFinish > tStart)
+    {
+        tFct = tFinish - tStart;
+        overallFlowRate =
+            DataRate(static_cast<uint64_t>(nTotalSizeBytes * 8.0 / tFct.GetSeconds()));
+    }
+    else
+    {
+        tFct = Time(0);
+        const Time now = Simulator::Now();
+        if (nTotalDeliverBytes > 0 && now > tStart)
+        {
+            overallFlowRate = DataRate(
+                static_cast<uint64_t>(nTotalDeliverBytes * 8.0 / (now - tStart).GetSeconds()));
+        }
+        else
+        {
+            overallFlowRate = DataRate(0);
+        }
+    }
 }
 
 void

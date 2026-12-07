@@ -373,11 +373,15 @@ ConstructAppStatsObj(ApplicationContainer& apps)
             totalSentBytes += appStats->nTotalSizeBytes;
         }
 
-        // Per flow statistics
+        // Per flow statistics (only aggregate FCT over completed flows)
         auto mFlowStats = appStats->mFlowStats;
         for (const auto& pFlowStats : mFlowStats)
         {
-            vFct.push_back(pFlowStats.second->tFct);
+            if (pFlowStats.second->tFinish > pFlowStats.second->tStart &&
+                pFlowStats.second->tFct > Time(0))
+            {
+                vFct.push_back(pFlowStats.second->tFct);
+            }
         }
     }
 
@@ -465,7 +469,10 @@ ConstructSenderFlowStats(ApplicationContainer& apps, FlowStatsObjMap& mFlowStats
             {
                 (*flowStatsObj)["retxCount"] = flowStats->nRetxCount;
             }
-            (*flowStatsObj)["fctNs"] = flowStats->tFct.GetNanoSeconds();
+            const bool completed =
+                (flowStats->tFinish > flowStats->tStart && flowStats->tFct > Time(0));
+            (*flowStatsObj)["completed"] = completed;
+            (*flowStatsObj)["fctNs"] = completed ? flowStats->tFct.GetNanoSeconds() : 0;
             (*flowStatsObj)["startNs"] = flowStats->tStart.GetNanoSeconds();
             (*flowStatsObj)["finishNs"] = flowStats->tFinish.GetNanoSeconds();
             (*flowStatsObj)["overallFlowRate"] = flowStats->overallFlowRate.GetBitRate();

@@ -26,6 +26,7 @@
 #include "ns3/drop-tail-queue.h"
 #include "ns3/ethernet-header.h"
 #include "ns3/global-value.h"
+#include "ns3/jakiro-micro-tracer.h"
 #include "ns3/simulator.h"
 #include "ns3/string.h"
 
@@ -115,12 +116,24 @@ FifoQueueDiscEcn::DoDequeue()
     Ptr<QueueDiscItem> item = GetInternalQueue(0)->Dequeue();
 
     Ptr<Ipv4QueueDiscItem> ipv4Item = DynamicCast<Ipv4QueueDiscItem>(item);
+    bool ecnMarked = false;
     if (ipv4Item && CheckShouldMarkECN(ipv4Item))
     {
         NS_LOG_DEBUG("Switch " << Simulator::GetContext()
                                << " FifoQueueDiscEcn marks ECN on packet");
         ipv4Item->Mark();
         m_stats->RecordEcn(ipv4Item);
+        ecnMarked = true;
+    }
+    if (JakiroMicroTracer::IsEnabled() && ipv4Item && m_ecnKMax < UINT32_MAX)
+    {
+        JakiroMicroTracer::RecordSwitchQueueStage(
+            Simulator::Now().GetNanoSeconds(),
+            Simulator::GetContext(),
+            ipv4Item->GetHeader(),
+            ipv4Item->GetPacket(),
+            GetNBytes() + ipv4Item->GetPacket()->GetSize(),
+            ecnMarked);
     }
 
     if (!item)

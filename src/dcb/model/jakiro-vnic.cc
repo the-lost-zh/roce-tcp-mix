@@ -100,9 +100,12 @@ JakiroVnic::CheckTxShaper(uint32_t wireBytes, uint64_t nowNs)
 }
 
 DhtbDecision
-JakiroVnic::MeterRxPacket(const JakiroPktMeta& meta, uint64_t nowNs)
+JakiroVnic::MeterRxPacket(const JakiroPktMeta& meta,
+                          uint64_t nowNs,
+                          TbTagColor* outLeafColor,
+                          TbTagColor* outRootColor)
 {
-    DhtbDecision dec = m_dhtbMeter.MeterPacket(meta, nowNs);
+    DhtbDecision dec = m_dhtbMeter.MeterPacket(meta, nowNs, outLeafColor, outRootColor);
     if (dec == DhtbDecision::DROP)
     {
         m_stats.qosDropPkts++;

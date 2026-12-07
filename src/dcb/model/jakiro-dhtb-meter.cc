@@ -129,8 +129,20 @@ DhtbMeter::RefillBucket(TwoColorTokenBucket& tb, uint64_t nowNs)
 }
 
 DhtbDecision
-DhtbMeter::MeterPacket(const JakiroPktMeta& meta, uint64_t nowNs)
+DhtbMeter::MeterPacket(const JakiroPktMeta& meta,
+                       uint64_t nowNs,
+                       TbTagColor* outLeafColor,
+                       TbTagColor* outRootColor)
 {
+    if (outLeafColor)
+    {
+        *outLeafColor = TbTagColor::GREEN;
+    }
+    if (outRootColor)
+    {
+        *outRootColor = TbTagColor::GREEN;
+    }
+
     if (meta.streamClass != JakiroStreamClass::ROCEV2 &&
         meta.streamClass != JakiroStreamClass::TCP)
     {
@@ -147,6 +159,14 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta, uint64_t nowNs)
 
     if (m_ceilingBps == 0)
     {
+        if (outLeafColor)
+        {
+            *outLeafColor = TbTagColor::YELLOW;
+        }
+        if (outRootColor)
+        {
+            *outRootColor = TbTagColor::RED;
+        }
         m_root.exceedCount++;
         if (meta.streamClass == JakiroStreamClass::ROCEV2)
         {
@@ -169,6 +189,10 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta, uint64_t nowNs)
         }
 
         m_root.exceedCount++;
+        if (outRootColor)
+        {
+            *outRootColor = TbTagColor::RED;
+        }
         if (meta.streamClass == JakiroStreamClass::ROCEV2)
         {
             m_root.tokensScaled =
@@ -219,6 +243,14 @@ DhtbMeter::MeterPacket(const JakiroPktMeta& meta, uint64_t nowNs)
     }
 
     // Step 3: Selective Feedback Decision
+    if (outLeafColor)
+    {
+        *outLeafColor = tag1;
+    }
+    if (outRootColor)
+    {
+        *outRootColor = tag2;
+    }
     const bool isGreedy = (tag1 == TbTagColor::YELLOW) && (tag2 == TbTagColor::RED);
     if (!isGreedy)
     {

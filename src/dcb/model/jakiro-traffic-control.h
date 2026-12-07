@@ -133,7 +133,8 @@ class JakiroTrafficControl : public TrafficControlLayer
     bool CheckM4SecurityPipeline(const JakiroPktMeta& meta,
                                  uint8_t dir,
                                  JakiroVnic* vnic,
-                                 uint64_t nowNs);
+                                 uint64_t nowNs,
+                                 M4EvalCounters* outEval = nullptr);
 
     JakiroConfigFlags m_flags{};
     Ipv4Address m_hostPip{"0.0.0.0"};

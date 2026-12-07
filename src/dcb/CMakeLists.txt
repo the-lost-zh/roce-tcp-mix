@@ -7,6 +7,7 @@ build_lib(
 	  helper/dcb-traffic-gen-application-helper.cc
 	  helper/csv-writer.cc
 	  helper/tracer-extension.cc
+	  helper/jakiro-micro-tracer.cc
 	  model/dcb-traffic-control.cc
 	  model/dcb-net-device.cc
 	  model/dcb-channel.cc
@@ -67,6 +68,7 @@ build_lib(
 	  helper/dcb-traffic-gen-application-helper.h
 	  helper/csv-writer.h
 	  helper/tracer-extension.h
+	  helper/jakiro-micro-tracer.h
 	  model/dcb-traffic-control.h
 	  model/dcb-net-device.h
 	  model/dcb-channel.h

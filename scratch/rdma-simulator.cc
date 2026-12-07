@@ -26,6 +26,7 @@
 #include "ns3/global-value.h"
 #include "ns3/internet-module.h"
 #include "ns3/ipv4-static-routing-helper.h"
+#include "ns3/jakiro-micro-tracer.h"
 #include "ns3/json-topology-helper.h"
 #include "ns3/json-util-module.h"
 #include "ns3/log.h"
@@ -64,6 +65,165 @@ NS_LOG_COMPONENT_DEFINE("ScratchSimulator");
 
 uint64_t g_totalPfcPause = 0;
 
+namespace
+{
+
+class SelectiveSingleDropErrorModel : public ErrorModel
+{
+  public:
+    static TypeId GetTypeId()
+    {
+        static TypeId tid = TypeId("ns3::SelectiveSingleDropErrorModel")
+                                .SetParent<ErrorModel>()
+                                .SetGroupName("Network")
+                                .AddConstructor<SelectiveSingleDropErrorModel>();
+        return tid;
+    }
+
+    SelectiveSingleDropErrorModel() = default;
+
+    void Configure(const std::string& targetKind, uint32_t matchNth, uint32_t rxNodeId)
+    {
+        m_targetKind = targetKind;
+        m_matchNth = (matchNth == 0) ? 1u : matchNth;
+        m_rxNodeId = rxNodeId;
+        m_seenCount = 0;
+        m_dropped = false;
+    }
+
+  private:
+    bool DoCorrupt(Ptr<Packet> pkt) override
+    {
+        if (m_dropped || !pkt || pkt->GetSize() <= 34)
+        {
+            return false;
+        }
+        Ptr<Packet> tcCopy = pkt->Copy();
+        EthernetHeader outerEth;
+        tcCopy->RemoveHeader(outerEth);
+        if (outerEth.GetLengthType() != JakiroParser::ETH_P_IPV4)
+        {
+            return false;
+        }
+
+        JakiroPktMeta meta{};
+        uint32_t innerIpOff = 0;
+        if (!JakiroParser::ParseRx(tcCopy, true, meta, innerIpOff))
+        {
+            return false;
+        }
+
+        uint32_t innerIhl = 20u;
+        if (tcCopy->GetSize() >= innerIpOff + 1u)
+        {
+            uint8_t b[64]{};
+            if (innerIpOff + 1u <= sizeof(b))
+            {
+                tcCopy->CopyData(b, innerIpOff + 1u);
+                innerIhl = static_cast<uint32_t>(b[innerIpOff] & 0x0Fu) * 4u;
+            }
+        }
+        const uint32_t l4Off = innerIpOff + innerIhl;
+        const char* protoLbl = JakiroMicroTracer::ClassifyProtoLabel(meta, tcCopy, l4Off);
+        const std::string pStr(protoLbl);
+
+        bool matched = false;
+        if (m_targetKind == "roce_data" && pStr == "ROCEV2_RC_DATA")
+        {
+            matched = true;
+        }
+        else if (m_targetKind == "tcp_data" && pStr == "TCP_DATA")
+        {
+            matched = true;
+        }
+        else if (m_targetKind == "cnp" && pStr == "ROCEV2_CNP")
+        {
+            matched = true;
+        }
+
+        if (!matched)
+        {
+            return false;
+        }
+
+        ++m_seenCount;
+        if (m_seenCount != m_matchNth)
+        {
+            return false;
+        }
+
+        m_dropped = true;
+        const uint32_t seqOrPsn = JakiroMicroTracer::ExtractSeqOrPsn(meta, tcCopy, l4Off);
+        JakiroMicroTracer::RecordCustomEvent(Simulator::Now().GetNanoSeconds(),
+                                             m_rxNodeId,
+                                             "LINK_DROP_INJECT",
+                                             JakiroMicroTracer::FormatFlowId(meta),
+                                             protoLbl,
+                                             seqOrPsn,
+                                             pkt->GetSize(),
+                                             meta.outerEcn,
+                                             meta.innerEcn,
+                                             "INJECTOR_MATCH_" + std::to_string(m_matchNth),
+                                             "DROP_SINGLE_PKT");
+        std::cout << "[SelectiveSingleDrop] Dropped " << protoLbl << " #" << m_matchNth
+                  << " on rxNode=" << m_rxNodeId << " flow="
+                  << JakiroMicroTracer::FormatFlowId(meta) << " seq_or_psn=" << seqOrPsn
+                  << " at " << Simulator::Now().GetMicroSeconds() << "us" << std::endl;
+        return true;
+    }
+
+    void DoReset() override
+    {
+        m_seenCount = 0;
+        m_dropped = false;
+    }
+
+    std::string m_targetKind;
+    uint32_t m_matchNth{1};
+    uint32_t m_rxNodeId{0};
+    uint32_t m_seenCount{0};
+    bool m_dropped{false};
+};
+
+static void
+TraceTcpCwndChange(uint32_t nodeId, uint32_t oldCwnd, uint32_t newCwnd)
+{
+    if (oldCwnd == newCwnd)
+    {
+        return;
+    }
+    char cwndStr[48]{};
+    std::snprintf(cwndStr, sizeof(cwndStr), "CWND_%u->%uB", oldCwnd, newCwnd);
+    JakiroMicroTracer::RecordCustomEvent(Simulator::Now().GetNanoSeconds(),
+                                         nodeId,
+                                         "TCP_CWND_UPDATE",
+                                         "host" + std::to_string(nodeId) + "_tcp_sock",
+                                         "TCP_STATE",
+                                         newCwnd,
+                                         0,
+                                         0,
+                                         0,
+                                         cwndStr,
+                                         (newCwnd < oldCwnd) ? "CWND_REDUCE" : "CWND_GROW");
+}
+
+static void
+AttachTransportStateTracers(Ptr<DcTopology> topology)
+{
+    for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
+    {
+        if (!topology->IsHost(nIdx))
+        {
+            continue;
+        }
+        std::string path =
+            "/NodeList/" + std::to_string(nIdx) + "/$ns3::TcpL4Protocol/SocketList/*/CongestionWindow";
+        Config::ConnectWithoutContextFailSafe(path, MakeBoundCallback(&TraceTcpCwndChange, nIdx));
+    }
+}
+
+} // namespace
+
 int
 main(int argc, char* argv[])
 {
@@ -74,17 +234,73 @@ main(int argc, char* argv[])
     tBegin = std::chrono::system_clock::now();
 
     std::string config_file;
-    if (argc > 1)
+    bool enableMicroTrace = false;
+    std::string microTraceFile = "output/jakiro-micro-trace.csv";
+    uint64_t microTraceMaxLines = 0;
+    bool traceTransportState = false;
+    std::string injectDropSpec;
+
+    for (int i = 1; i < argc; ++i)
     {
-        // Read the configuration file
-        config_file = std::string(argv[1]);
-        // std::cout << "Using configuration file: " << config_file << std::endl;
+        std::string arg(argv[i]);
+        if (arg == "--enable-micro-trace")
+        {
+            enableMicroTrace = true;
+        }
+        else if (arg.rfind("--enable-micro-trace=", 0) == 0)
+        {
+            enableMicroTrace = true;
+            std::string val = arg.substr(std::string("--enable-micro-trace=").size());
+            if (val == "0" || val == "false" || val == "off")
+            {
+                enableMicroTrace = false;
+            }
+            else if (!val.empty() && val != "1" && val != "true" && val != "on")
+            {
+                microTraceFile = val;
+            }
+        }
+        else if (arg.rfind("--micro-trace-file=", 0) == 0)
+        {
+            enableMicroTrace = true;
+            microTraceFile = arg.substr(std::string("--micro-trace-file=").size());
+        }
+        else if (arg == "--micro-trace-file" && i + 1 < argc)
+        {
+            enableMicroTrace = true;
+            microTraceFile = std::string(argv[++i]);
+        }
+        else if (arg.rfind("--micro-trace-max-lines=", 0) == 0)
+        {
+            microTraceMaxLines =
+                std::stoull(arg.substr(std::string("--micro-trace-max-lines=").size()));
+        }
+        else if (arg == "--trace-transport")
+        {
+            traceTransportState = true;
+        }
+        else if (arg.rfind("--inject-single-drop=", 0) == 0)
+        {
+            injectDropSpec = arg.substr(std::string("--inject-single-drop=").size());
+        }
+        else if (!arg.empty() && arg[0] != '-' && config_file.empty())
+        {
+            config_file = arg;
+        }
     }
-    else
+
+    if (config_file.empty())
     {
-        std::cout << "Error: require a configuration file\n";
+        std::cout << "Error: require a configuration file\n"
+                  << "Usage: rdma-simulator <config.json> [--enable-micro-trace[=<csv_path>]] "
+                     "[--micro-trace-file=<csv_path>] [--micro-trace-max-lines=<N>]\n";
         fflush(stdout);
         return 1;
+    }
+
+    if (enableMicroTrace)
+    {
+        JakiroMicroTracer::Enable(microTraceFile, microTraceMaxLines);
     }
 
     LogComponentEnableAll(LOG_LEVEL_WARN);
@@ -190,9 +406,67 @@ main(int argc, char* argv[])
     //     }
     // }
 
+    // Bind the PFC traces for audit observability
+    Config::MatchContainer tcs = Config::LookupMatches("/NodeList/*/$ns3::DcbTrafficControl");
+    for (auto& tc : tcs)
+    {
+        Ptr<DcbTrafficControl> trafficControl = DynamicCast<DcbTrafficControl>(tc);
+        if (trafficControl == nullptr)
+        {
+            continue;
+        }
+        std::vector<DcbTrafficControl::PortInfo> ports = trafficControl->GetPorts();
+        for (auto& port : ports)
+        {
+            Ptr<ns3::DcbPfcPort> fc = DynamicCast<ns3::DcbPfcPort>(port.GetFC());
+            if (fc == nullptr)
+            {
+                continue;
+            }
+            port.GetFC()->TraceConnectWithoutContext("PfcSent", MakeCallback(&PfcSent));
+        }
+    }
+
+    if (traceTransportState)
+    {
+        Simulator::Schedule(Seconds(0.10002), &AttachTransportStateTracers, topology);
+    }
+
+    if (!injectDropSpec.empty())
+    {
+        // Format: <roce_data|tcp_data|cnp>:<nth>:<rxNodeId>[:<devIdx>]
+        std::vector<std::string> parts;
+        std::size_t pos = 0;
+        while (pos <= injectDropSpec.size())
+        {
+            std::size_t next = injectDropSpec.find(':', pos);
+            if (next == std::string::npos)
+            {
+                parts.push_back(injectDropSpec.substr(pos));
+                break;
+            }
+            parts.push_back(injectDropSpec.substr(pos, next - pos));
+            pos = next + 1;
+        }
+        if (parts.size() >= 3)
+        {
+            std::string kind = parts[0];
+            uint32_t nth = static_cast<uint32_t>(std::stoul(parts[1]));
+            uint32_t rxNode = static_cast<uint32_t>(std::stoul(parts[2]));
+            uint32_t devIdx = (parts.size() >= 4) ? static_cast<uint32_t>(std::stoul(parts[3])) : 1u;
+            Ptr<SelectiveSingleDropErrorModel> em = CreateObject<SelectiveSingleDropErrorModel>();
+            em->Configure(kind, nth, rxNode);
+            topology->GetNode(rxNode).nodePtr->GetDevice(devIdx)->SetAttribute("ReceiveErrorModel",
+                                                                               PointerValue(em));
+        }
+    }
+
     Simulator::Run();
+    JakiroMicroTracer::Shutdown();
 
     json_util::OutputStats(configObj, apps, topology, config_file);
+
+    std::cout << "Total PFC pause sent: " << g_totalPfcPause << std::endl;
 
     // std::cout << "Total PFC pause sent: " << g_totalPfcPause << std::endl;
 

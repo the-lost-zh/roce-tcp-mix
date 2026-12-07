@@ -83,7 +83,10 @@ class alignas(64) DhtbMeter
     /**
      * Meter an incoming packet at RX pipeline stage (5) DHTB.
      */
-    DhtbDecision MeterPacket(const JakiroPktMeta& meta, uint64_t nowNs);
+    DhtbDecision MeterPacket(const JakiroPktMeta& meta,
+                             uint64_t nowNs,
+                             TbTagColor* outLeafColor = nullptr,
+                             TbTagColor* outRootColor = nullptr);
 
     const TwoColorTokenBucket& GetRoceLeafBucket() const
     {

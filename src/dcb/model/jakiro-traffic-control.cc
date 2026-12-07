@@ -10,7 +10,10 @@
 #include "ns3/ipv4-header.h"
 #include "ns3/ipv4-l3-protocol.h"
 #include "ns3/ipv4-queue-disc-item.h"
+#include "ns3/jakiro-micro-tracer.h"
 #include "ns3/log.h"
+
+#include <cstdio>
 #include "ns3/node.h"
 #include "ns3/simulator.h"
 #include "ns3/socket.h"
@@ -320,7 +323,8 @@ bool
 JakiroTrafficControl::CheckM4SecurityPipeline(const JakiroPktMeta& meta,
                                               uint8_t dir,
                                               JakiroVnic* vnic,
-                                              uint64_t nowNs)
+                                              uint64_t nowNs,
+                                              M4EvalCounters* outEval)
 {
     M4EvalCounters c{};
     if (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
@@ -330,6 +334,10 @@ JakiroTrafficControl::CheckM4SecurityPipeline(const JakiroPktMeta& meta,
     else
     {
         c = m_flatTable.ProcessPacket(meta, dir, m_sgRules, nowNs);
+    }
+    if (outEval)
+    {
+        *outEval = c;
     }
 
     if (vnic)
@@ -398,11 +406,37 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
     }
 
     const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    const bool traceOn = JakiroMicroTracer::IsEnabled();
+    const uint32_t nodeId = (traceOn && GetNode()) ? GetNode()->GetId() : 0u;
+    const uint32_t seqOrPsn = traceOn ? JakiroMicroTracer::ExtractSeqOrPsn(meta, l4Pkt, 0) : 0u;
+    const uint8_t txPrio = traceOn ? RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) : 0u;
 
     // M4 TX Pipeline Stage (1): Security Group / ① NFT (or FlatMegaflow) lookup
     if (m_flags.enableM4SgNft)
     {
-        if (!CheckM4SecurityPipeline(meta, 0, srcVnic, nowNs))
+        M4EvalCounters eval{};
+        bool m4Pass = CheckM4SecurityPipeline(meta, 0, srcVnic, nowNs, traceOn ? &eval : nullptr);
+        if (traceOn)
+        {
+            const char* tblState =
+                (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
+                    ? (eval.fastPathHit ? "NFT_HIT" : "NFT_MISS")
+                    : (eval.upcalled ? "FLAT_UPCALL" : (eval.fastPathHit ? "FLAT_HIT" : "FLAT_MISS"));
+            const char* act =
+                m4Pass ? "ALLOW" : (eval.upcallDropped ? "DROP_UPCALL" : "DROP_SG");
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "TX_M4_SG_NFT",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               tblState,
+                                               act,
+                                               l4Pkt);
+        }
+        if (!m4Pass)
         {
             NotifyRoceTxDrop(device, meta, innerIp);
             return;
@@ -413,6 +447,19 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
     uint32_t estWireBytes = meta.wireBytes + (m_flags.enableM1Vxlan ? 50u : 0u);
     if (srcVnic && !srcVnic->CheckTxShaper(estWireBytes, nowNs))
     {
+        if (traceOn)
+        {
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "TX_SHAPER",
+                                               meta,
+                                               seqOrPsn,
+                                               estWireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               "TX_SHAPER_TB",
+                                               "DROP_SHAPER");
+        }
         NotifyRoceTxDrop(device, meta, innerIp);
         return;
     }
@@ -422,6 +469,30 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
         meta.streamClass == JakiroStreamClass::ROCEV2 && meta.isRcRoce && srcVnic)
     {
         RcftResult rRes = srcVnic->CheckRcft(meta, 0, m_flags.enableM3Rcft, nowNs);
+        if (traceOn)
+        {
+            char rcftSlotBuf[40]{};
+            std::snprintf(rcftSlotBuf,
+                          sizeof(rcftSlotBuf),
+                          "RCFT_%u/%u",
+                          srcVnic->GetDirRcftActiveCount(0),
+                          srcVnic->GetRcQpQuota());
+            const char* rAct = (rRes == RcftResult::HIT)
+                                   ? "HIT"
+                                   : ((rRes == RcftResult::MISS_INSERTED) ? "MISS_INSERT"
+                                                                          : "DROP_QUOTA");
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "TX_M3_RCFT",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               rcftSlotBuf,
+                                               rAct,
+                                               l4Pkt);
+        }
         if (rRes == RcftResult::QUOTA_DROP)
         {
             NotifyRoceTxDrop(device, meta, innerIp);
@@ -441,6 +512,22 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
         {
             srcVnic->Stats().outerEctMarkedPkts++;
         }
+        if (traceOn)
+        {
+            char qBuf[24]{};
+            std::snprintf(qBuf, sizeof(qBuf), "Q_PRIO%u", static_cast<uint32_t>(txPrio));
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "TX_M1_ECT_ADD",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               qBuf,
+                                               ectMarked ? "MARK_ECT" : "KEEP_ECN",
+                                               l4Pkt);
+        }
 
         const VltRecord* vlt = m_vltTable.Lookup(meta.dstVip);
         if (!vlt)
@@ -448,6 +535,19 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
             if (srcVnic)
             {
                 srcVnic->Stats().vltMisses++;
+            }
+            if (traceOn)
+            {
+                JakiroMicroTracer::RecordHostStage(nowNs,
+                                                   nodeId,
+                                                   "TX_M1_VXLAN_ENCAP",
+                                                   meta,
+                                                   seqOrPsn,
+                                                   meta.wireBytes,
+                                                   meta.outerEcn,
+                                                   meta.innerEcn,
+                                                   "VLT_MISS",
+                                                   "DROP_VLT_MISS");
             }
             NotifyRoceTxDrop(device, meta, innerIp);
             return;
@@ -515,6 +615,26 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
             srcVnic->Stats().vxlanEncapPkts++;
             srcVnic->RecordTxPacket(meta);
         }
+        if (traceOn)
+        {
+            char vniQBuf[40]{};
+            std::snprintf(vniQBuf,
+                          sizeof(vniQBuf),
+                          "VNI%u_PRIO%u",
+                          meta.vni,
+                          static_cast<uint32_t>(txPrio));
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "TX_M1_VXLAN_ENCAP",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               vniQBuf,
+                                               "ENCAP_SEND",
+                                               l4Pkt);
+        }
 
         Ptr<Ipv4QueueDiscItem> outerItem = Create<Ipv4QueueDiscItem>(encapPkt,
                                                                      ipv4Item->GetAddress(),
@@ -528,6 +648,21 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
     if (srcVnic)
     {
         srcVnic->RecordTxPacket(meta);
+    }
+    if (traceOn)
+    {
+        char qBuf[24]{};
+        std::snprintf(qBuf, sizeof(qBuf), "Q_PRIO%u", static_cast<uint32_t>(txPrio));
+        JakiroMicroTracer::RecordHostStage(nowNs,
+                                           nodeId,
+                                           "TX_BARE_SEND",
+                                           meta,
+                                           seqOrPsn,
+                                           meta.wireBytes,
+                                           meta.outerEcn,
+                                           meta.innerEcn,
+                                           qBuf,
+                                           "BARE_SEND");
     }
     TrafficControlLayer::Send(device, item);
 }
@@ -583,6 +718,20 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
             if (!vniMatched && m_vipToVnicIdx.find(meta.dstVip) != m_vipToVnicIdx.end())
             {
                 // Mismatched VNI for a known tenant VIP -> drop
+                if (JakiroMicroTracer::IsEnabled())
+                {
+                    const uint32_t nodeId = GetNode() ? GetNode()->GetId() : 0u;
+                    JakiroMicroTracer::RecordHostStage(Simulator::Now().GetNanoSeconds(),
+                                                       nodeId,
+                                                       "RX_M1_VXLAN_DECAP",
+                                                       meta,
+                                                       meta.psn,
+                                                       meta.wireBytes,
+                                                       meta.outerEcn,
+                                                       meta.innerEcn,
+                                                       "VNI_MISMATCH",
+                                                       "DROP_VNI_MISMATCH");
+                }
                 return;
             }
         }
@@ -607,11 +756,54 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
     bool innerIpModified = false;
 
     const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    const bool traceOn = JakiroMicroTracer::IsEnabled();
+    const uint32_t nodeId = (traceOn && GetNode()) ? GetNode()->GetId() : 0u;
+    const uint32_t seqOrPsn = traceOn ? JakiroMicroTracer::ExtractSeqOrPsn(meta, workPkt, 0) : 0u;
+    const uint8_t rxPrio = traceOn ? RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) : 0u;
+
+    if (traceOn && meta.isVxlan)
+    {
+        char vniBuf[32]{};
+        std::snprintf(vniBuf, sizeof(vniBuf), "VNI%u", meta.vni);
+        JakiroMicroTracer::RecordHostStage(nowNs,
+                                           nodeId,
+                                           "RX_M1_VXLAN_DECAP",
+                                           meta,
+                                           seqOrPsn,
+                                           meta.wireBytes,
+                                           meta.outerEcn,
+                                           meta.innerEcn,
+                                           vniBuf,
+                                           "DECAP_OK",
+                                           workPkt);
+    }
 
     // M4 RX Pipeline Stage (1): Security Group / ① NFT (or FlatMegaflow) lookup after VXLAN Decap
     if (m_flags.enableM4SgNft)
     {
-        if (!CheckM4SecurityPipeline(meta, 1, dstVnic, nowNs))
+        M4EvalCounters eval{};
+        bool m4Pass = CheckM4SecurityPipeline(meta, 1, dstVnic, nowNs, traceOn ? &eval : nullptr);
+        if (traceOn)
+        {
+            const char* tblState =
+                (m_offloadMode == JakiroOffloadMode::SEQUENTIAL_PROACTIVE)
+                    ? (eval.fastPathHit ? "NFT_HIT" : "NFT_MISS")
+                    : (eval.upcalled ? "FLAT_UPCALL" : (eval.fastPathHit ? "FLAT_HIT" : "FLAT_MISS"));
+            const char* act =
+                m4Pass ? "ALLOW" : (eval.upcallDropped ? "DROP_UPCALL" : "DROP_SG");
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "RX_M4_SG_NFT",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               tblState,
+                                               act,
+                                               workPkt);
+        }
+        if (!m4Pass)
         {
             return;
         }
@@ -622,6 +814,30 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
         meta.streamClass == JakiroStreamClass::ROCEV2 && meta.isRcRoce && dstVnic)
     {
         RcftResult rRes = dstVnic->CheckRcft(meta, 1, m_flags.enableM3Rcft, nowNs);
+        if (traceOn)
+        {
+            char rcftSlotBuf[40]{};
+            std::snprintf(rcftSlotBuf,
+                          sizeof(rcftSlotBuf),
+                          "RCFT_%u/%u",
+                          dstVnic->GetDirRcftActiveCount(1),
+                          dstVnic->GetRcQpQuota());
+            const char* rAct = (rRes == RcftResult::HIT)
+                                   ? "HIT"
+                                   : ((rRes == RcftResult::MISS_INSERTED) ? "MISS_INSERT"
+                                                                          : "DROP_QUOTA");
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "RX_M3_RCFT",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               rcftSlotBuf,
+                                               rAct,
+                                               workPkt);
+        }
         if (rRes == RcftResult::QUOTA_DROP)
         {
             return;
@@ -643,6 +859,19 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
             {
                 dstVnic->Stats().rfc6040Drops++;
             }
+            if (traceOn)
+            {
+                JakiroMicroTracer::RecordHostStage(nowNs,
+                                                   nodeId,
+                                                   "RX_M1_ECN_INHERIT",
+                                                   meta,
+                                                   seqOrPsn,
+                                                   meta.wireBytes,
+                                                   meta.outerEcn,
+                                                   meta.innerEcn,
+                                                   "RFC6040",
+                                                   "DROP_RFC6040");
+            }
             return;
         }
         if (ceInherited)
@@ -654,14 +883,54 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
                 dstVnic->Stats().innerEcnInheritedPkts++;
             }
         }
+        if (traceOn)
+        {
+            char vniBuf[32]{};
+            std::snprintf(vniBuf, sizeof(vniBuf), "VNI%u", meta.vni);
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "RX_M1_ECN_INHERIT",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               vniBuf,
+                                               ceInherited ? "INHERIT_CE" : "KEEP_INNER_ECN",
+                                               workPkt);
+        }
     }
 
     // M2 RX Pipeline Stage (5): 3-node DHTB / STB weighted QoS metering
     if (m_flags.enableM2Dhtb && dstVnic)
     {
-        DhtbDecision qosDec = dstVnic->MeterRxPacket(meta, nowNs);
+        TbTagColor leafColor = TbTagColor::GREEN;
+        TbTagColor rootColor = TbTagColor::GREEN;
+        DhtbDecision qosDec = dstVnic->MeterRxPacket(meta,
+                                                     nowNs,
+                                                     traceOn ? &leafColor : nullptr,
+                                                     traceOn ? &rootColor : nullptr);
         if (qosDec == DhtbDecision::DROP)
         {
+            if (traceOn)
+            {
+                std::string colorTag =
+                    JakiroMicroTracer::FormatDhtbColors(dstVnic->GetDhtbMeter().GetMode(),
+                                                        meta,
+                                                        leafColor,
+                                                        rootColor);
+                JakiroMicroTracer::RecordHostStage(nowNs,
+                                                   nodeId,
+                                                   "RX_M2_DHTB",
+                                                   meta,
+                                                   seqOrPsn,
+                                                   meta.wireBytes,
+                                                   meta.outerEcn,
+                                                   meta.innerEcn,
+                                                   colorTag,
+                                                   "DROP_QOS",
+                                                   workPkt);
+            }
             return;
         }
         if (qosDec == DhtbDecision::MARK_ECN)
@@ -670,8 +939,29 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
             innerIpModified = true;
             meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
         }
+        if (traceOn)
+        {
+            std::string colorTag =
+                JakiroMicroTracer::FormatDhtbColors(dstVnic->GetDhtbMeter().GetMode(),
+                                                    meta,
+                                                    leafColor,
+                                                    rootColor);
+            JakiroMicroTracer::RecordHostStage(nowNs,
+                                               nodeId,
+                                               "RX_M2_DHTB",
+                                               meta,
+                                               seqOrPsn,
+                                               meta.wireBytes,
+                                               meta.outerEcn,
+                                               meta.innerEcn,
+                                               colorTag,
+                                               (qosDec == DhtbDecision::MARK_ECN) ? "MARK_INNER_CE"
+                                                                                  : "PASS",
+                                               workPkt);
+        }
     }
 
+    Ptr<Packet> traceL4Copy = traceOn ? workPkt->Copy() : nullptr;
     if (innerIpModified && Node::ChecksumEnabled())
     {
         innerIp.EnableChecksum();
@@ -681,6 +971,22 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
     if (dstVnic)
     {
         dstVnic->RecordRxPacket(meta);
+    }
+    if (traceOn)
+    {
+        char qBuf[24]{};
+        std::snprintf(qBuf, sizeof(qBuf), "Q_PRIO%u", static_cast<uint32_t>(rxPrio));
+        JakiroMicroTracer::RecordHostStage(nowNs,
+                                           nodeId,
+                                           "RX_DELIVER",
+                                           meta,
+                                           seqOrPsn,
+                                           14u + workPkt->GetSize(),
+                                           meta.outerEcn,
+                                           meta.innerEcn,
+                                           qBuf,
+                                           "DELIVER_L3",
+                                           traceL4Copy);
     }
 
     TrafficControlLayer::Receive(device,
