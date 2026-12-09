@@ -34,14 +34,14 @@
             "CNPInterval": "10us"
         },
         "RoCEv2Dcqcn": {
-            "RateAIRatio": 0.005,
-            "HraiRatio": 0.02,
-            "BytesThreshold": 65536,
-            "AlphaTimerDelay": "15us",
-            "RateTimerDelay": "15us"
+            "RateAIRatio": 0.0005,
+            "HraiRatio": 0.002,
+            "BytesThreshold": 262144,
+            "AlphaTimerDelay": "50us",
+            "RateTimerDelay": "50us"
         },
         "RoCEv2SocketState": {
-            "MinRateRatio": 0.01
+            "MinRateRatio": 0.001
         }
     },
     "globalConfig": {
@@ -60,6 +60,8 @@
         "enableM4SgNft": false,
         "preserveSwitchEcnConfig": true,
         "meterMode": "DHTB",
+        "dhtbRootBurstBytes": 131072,
+        "dhtbMinLeafBurstBytes": 32768,
         "mtu": 4200,
         "defaultVni": 2001,
         "sampleInterval": "1ms",

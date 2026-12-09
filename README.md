@@ -69,8 +69,8 @@ python3 scripts/plot_jakiro.py
 ### 1. Intra-Jakiro 协议间加权公平性：`DHTB` vs `STB`（复现论文 Fig. 4c）
 
 配置 $C^3 = 100\text{ Gbps}$，$w_{\text{RoCEv2}} = 0.6, w_{\text{TCP}} = 0.4$，经历“空闲带宽借用（`80G : 20G`）$\rightarrow$ `10 RC QPs + 10 TCP` 竞争 $\rightarrow$ `10 RC QPs + 100 TCP` 高并发冲击”三阶段：
-- **Jakiro `DHTB`**：在 100 条 TCP 流冲击下仍稳定收敛于 **`65.92 Gbps : 39.64 Gbps`**；
-- **单桶 `STB` 基线**：TCP 流量抢占共享桶令牌，将无损 RoCEv2 挤压至 **`10.13 Gbps : 89.87 Gbps`**。
+- **Jakiro `DHTB`**：在 `10 RC QPs + 10 TCP` 与 `10 RC QPs + 100 TCP` 高并发冲击下分别稳定收敛于 **`61.87 Gbps : 37.57 Gbps`** 与 **`61.08 Gbps : 40.00 Gbps`**（高度贴合 `60 : 40` 目标配比）；
+- **单桶 `STB` 基线**：TCP 流量抢占共享桶令牌，将无损 RoCEv2 在两阶段分别挤压至 **`6.55 Gbps : 93.19 Gbps`** 与 **`9.89 Gbps : 90.11 Gbps`**（稳态末段低至 **`1.39 Gbps : 98.61 Gbps`**）。
 
 ![Intra-Jakiro DHTB vs STB](./docs/figures/fig4c_intra_jakiro_dhtb_vs_stb.png)
 
@@ -103,15 +103,15 @@ python3 scripts/plot_jakiro.py
 | `smoke-m1-baseline-off.json` | `94.48 Gbps` (Baseline) | — | — | — | — | — | — |
 | `smoke-m1-vxlan.json` | 16,000 | 11,068 | 0 | 0 | 0 | 0 | 0 |
 | `smoke-m1-ecn-inherit.json` | 32,080 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `smoke-m2-dhtb.json` | 214,330 | 86,454 | 18,354 | 0 | 0 | 0 | 0 |
-| `smoke-m2-stb.json` | 119,407 | 176,198 | 11,407 | 0 | 0 | 0 | 0 |
-| `smoke-m2-inter-jakiro.json` | 247,175 | 71,896 | 13,237 | 0 | 0 | 0 | 0 |
-| `smoke-m3-rcft-quota.json` | 5,330 | 1,144 | 59 | 10,480 | 1,980 | 0 | 0 |
-| `smoke-m3-noisy-with-rcft.json` | 87,107 | 0 | 0 | 174,144 | 33,880 | 0 | 0 |
+| `smoke-m2-dhtb.json` | 196,691 | 91,721 | 18,801 | 0 | 0 | 0 | 0 |
+| `smoke-m2-stb.json` | 95,212 | 193,544 | 6,017 | 0 | 0 | 0 | 0 |
+| `smoke-m2-inter-jakiro.json` | 210,446 | 78,158 | 13,125 | 0 | 0 | 0 | 0 |
+| `smoke-m3-rcft-quota.json` | 5,331 | 1,144 | 59 | 10,520 | 1,980 | 0 | 0 |
+| `smoke-m3-noisy-with-rcft.json` | 87,107 | 0 | 0 | 174,184 | 33,880 | 0 | 0 |
 | `smoke-m3-noisy-without-rcft.json` | 97,581 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `smoke-m4-unified-sg-tcp-roce.json` | 2,112 | 1,062 | 0 | 4,208 | 0 | 1,068 | 0 |
-| `smoke-m4-proactive.json` | 345,805 | 0 | 0 | 660,665 | 0 | 53,530 | 0 |
-| `smoke-m4-full-upcall.json` | 311,463 | 0 | 0 | 597,682 | 0 | 53,530 | 51,978 |
+| `smoke-m4-unified-sg-tcp-roce.json` | 2,112 | 1,062 | 0 | 4,216 | 0 | 1,068 | 0 |
+| `smoke-m4-proactive.json` | 345,805 | 0 | 0 | 661,265 | 0 | 53,530 | 0 |
+| `smoke-m4-full-upcall.json` | 311,463 | 0 | 0 | 598,282 | 0 | 53,530 | 51,978 |
 
 > **仿真边界说明**：`M1`、`M2`、`M3` 流表准入与老化、`M4` 表项压缩与主动阻断均为 100% 包级协议栈真实闭环行为；物理 RNIC 片上 SRAM QPC Cache 缺失退化（`RnicQpcCacheModel`）与 ARM 慢路径单流重学速率采用 [DESIGN.md](./DESIGN.md) §5.2 中标定的参数化模型，硬件微秒级 ASIC 管线常数与 PCIe Root Complex GDR 瓶颈不在离散事件包级仿真范围内。
 
