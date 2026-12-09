@@ -180,6 +180,9 @@ SharedQuota()
     Check(vnic.GetActiveRcQpCount() == 1 && vnic.GetDirRcftActiveCount(1) == 1, "QP ledger");
     Check(vnic.EvictExpiredRcft(1000000000) == 1, "shared QP did not age exactly once");
     Check(!vnic.GetDirRcftActiveCount(0) && !vnic.GetDirRcftActiveCount(1), "direction leak");
+
+    JakiroVnic disabledVnic(cfg, false);
+    Check(disabledVnic.CheckRcft(p, 0, false, 1) == RcftResult::HIT, "disabled RCFT null check");
 }
 
 void
@@ -197,6 +200,9 @@ QpcOnly()
     p.srcQpn = p.dstQpn = 1;
     Check(vnic.CheckRcft(p, 0, false, 9000) == RcftResult::HIT, "observer lost existing QP");
     Check(vnic.GetActiveRcQpCount() == 8193 && vnic.Stats().rcftQuotaDrops == 0, "observer size");
+    Check(vnic.EvictExpiredRcft(1000000000ULL, false) == 8193 &&
+              vnic.Stats().rcftAgedEvictions == 0,
+          "QPC-only observer polluted M3 rcftAgedEvictions");
 }
 
 void
@@ -223,6 +229,12 @@ TombstoneChurn()
     }
     Check(table.GetTombstoneCount() <= table.GetCapacity() / 4, "unbounded tombstones");
     Check(table.GetActiveCount() == 1, "active count drift after churn");
+    RcftKey reverseZero = key;
+    reverseZero.dir = 1;
+    reverseZero.dQpn = 0;
+    table.SetQuota(1);
+    Check(table.ProcessPacket(reverseZero, 100, 500 + 19999 * 200, aged) == RcftResult::QUOTA_DROP,
+          "unpaired entry falsely aliased reverse dQpn=0");
 }
 
 void

@@ -185,7 +185,7 @@ class alignas(64) JakiroVnic
                          bool enforceQuota,
                          uint64_t nowNs);
 
-    uint64_t EvictExpiredRcft(uint64_t nowNs);
+    uint64_t EvictExpiredRcft(uint64_t nowNs, bool countStats = true);
     uint32_t GetActiveRcQpCount() const;
     uint32_t GetTotalRcftEntryCount() const
     {

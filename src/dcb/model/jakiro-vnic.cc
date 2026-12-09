@@ -132,6 +132,10 @@ JakiroVnic::MeterRxPacket(const JakiroPktMeta& meta,
 RcftResult
 JakiroVnic::CheckRcft(const JakiroPktMeta& meta, uint8_t dir, bool enforceQuota, uint64_t nowNs)
 {
+    if (!m_rcft)
+    {
+        return RcftResult::HIT;
+    }
     RcftKey key{};
     if (dir == 0)
     {
@@ -171,10 +175,13 @@ JakiroVnic::CheckRcft(const JakiroPktMeta& meta, uint8_t dir, bool enforceQuota,
 }
 
 uint64_t
-JakiroVnic::EvictExpiredRcft(uint64_t nowNs)
+JakiroVnic::EvictExpiredRcft(uint64_t nowNs, bool countStats)
 {
     uint64_t ev = m_rcft ? m_rcft->EvictExpired(nowNs) : 0;
-    m_stats.rcftAgedEvictions += ev;
+    if (countStats)
+    {
+        m_stats.rcftAgedEvictions += ev;
+    }
     return ev;
 }
 

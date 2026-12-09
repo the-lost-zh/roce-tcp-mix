@@ -192,7 +192,7 @@ JakiroTrafficControl::DoRcftScanTick()
     uint64_t totalEvicted = 0;
     for (auto& vnic : m_vnics)
     {
-        totalEvicted += vnic->EvictExpiredRcft(nowNs);
+        totalEvicted += vnic->EvictExpiredRcft(nowNs, m_flags.enableM3Rcft);
     }
     if (totalEvicted > 0 && m_qpcCacheModel.IsEnabled())
     {
@@ -499,11 +499,21 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
         if (traceOn)
         {
             char rcftSlotBuf[40]{};
-            std::snprintf(rcftSlotBuf,
-                          sizeof(rcftSlotBuf),
-                          "RCFT_%u/%u",
-                          srcVnic->GetDirRcftActiveCount(0),
-                          srcVnic->GetRcQpQuota());
+            if (m_flags.enableM3Rcft)
+            {
+                std::snprintf(rcftSlotBuf,
+                              sizeof(rcftSlotBuf),
+                              "RCFT_%u/%u",
+                              srcVnic->GetActiveRcQpCount(),
+                              srcVnic->GetRcQpQuota());
+            }
+            else
+            {
+                std::snprintf(rcftSlotBuf,
+                              sizeof(rcftSlotBuf),
+                              "QPC_OBS_%u",
+                              srcVnic->GetActiveRcQpCount());
+            }
             const char* rAct = (rRes == RcftResult::HIT)
                                    ? "HIT"
                                    : ((rRes == RcftResult::MISS_INSERTED) ? "MISS_INSERT"
@@ -844,11 +854,21 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
         if (traceOn)
         {
             char rcftSlotBuf[40]{};
-            std::snprintf(rcftSlotBuf,
-                          sizeof(rcftSlotBuf),
-                          "RCFT_%u/%u",
-                          dstVnic->GetDirRcftActiveCount(1),
-                          dstVnic->GetRcQpQuota());
+            if (m_flags.enableM3Rcft)
+            {
+                std::snprintf(rcftSlotBuf,
+                              sizeof(rcftSlotBuf),
+                              "RCFT_%u/%u",
+                              dstVnic->GetActiveRcQpCount(),
+                              dstVnic->GetRcQpQuota());
+            }
+            else
+            {
+                std::snprintf(rcftSlotBuf,
+                              sizeof(rcftSlotBuf),
+                              "QPC_OBS_%u",
+                              dstVnic->GetActiveRcQpCount());
+            }
             const char* rAct = (rRes == RcftResult::HIT)
                                    ? "HIT"
                                    : ((rRes == RcftResult::MISS_INSERTED) ? "MISS_INSERT"

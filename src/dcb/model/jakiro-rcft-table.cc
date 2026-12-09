@@ -137,6 +137,11 @@ RcftTable::AliasKey(const RcftEntry& entry)
 void
 RcftTable::LinkAlias(uint32_t slot)
 {
+    if (m_entries[slot].pairedQpn == 0)
+    {
+        m_entries[slot].aliasNext = RcftEntry::NIL;
+        return;
+    }
     const uint32_t bucket = HashKey(AliasKey(m_entries[slot])) & m_mask;
     m_entries[slot].aliasNext = m_aliasHeads[bucket];
     m_aliasHeads[bucket] = slot;
@@ -145,6 +150,11 @@ RcftTable::LinkAlias(uint32_t slot)
 void
 RcftTable::UnlinkAlias(uint32_t slot)
 {
+    if (m_entries[slot].pairedQpn == 0)
+    {
+        m_entries[slot].aliasNext = RcftEntry::NIL;
+        return;
+    }
     const uint32_t bucket = HashKey(AliasKey(m_entries[slot])) & m_mask;
     uint32_t* link = &m_aliasHeads[bucket];
     while (*link != slot)
