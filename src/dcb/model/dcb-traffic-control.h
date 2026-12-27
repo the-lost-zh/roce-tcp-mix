@@ -31,6 +31,8 @@
 #include "ns3/tag-buffer.h"
 #include "ns3/traffic-control-layer.h"
 
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace ns3
@@ -236,8 +238,28 @@ class DcbTrafficControl : public TrafficControlLayer
         return m_buffer.GetPorts();
     }
 
+    inline uint64_t GetTotalMmuDropPkts() const
+    {
+        return m_mmuDropPkts;
+    }
+
+    inline uint64_t GetTotalMmuDropBytes() const
+    {
+        return m_mmuDropBytes;
+    }
+
+    inline std::pair<uint64_t, uint64_t> GetPortQueueMmuDrops(uint32_t outPort,
+                                                              uint8_t prio) const
+    {
+        auto it = m_mmuDropByPortPrio.find({outPort, prio});
+        return (it != m_mmuDropByPortPrio.end()) ? it->second : std::pair<uint64_t, uint64_t>{0, 0};
+    }
+
   protected:
     TracedCallback<Ptr<const Packet>> m_bufferOverflowTrace;
+    uint64_t m_mmuDropPkts{0};
+    uint64_t m_mmuDropBytes{0};
+    std::map<std::pair<uint32_t, uint8_t>, std::pair<uint64_t, uint64_t>> m_mmuDropByPortPrio;
 
   private:
     class Buffer

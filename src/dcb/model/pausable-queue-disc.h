@@ -27,6 +27,8 @@
 #include "ns3/queue-item.h"
 #include "ns3/type-id.h"
 
+#include <array>
+
 namespace ns3
 {
 
@@ -129,6 +131,13 @@ class PausableQueueDisc : public QueueDisc
         std::vector<std::tuple<Time, uint8_t, bool>>
             vPauseResumeTime; //<! Record the pause/resume time and the priority, true for paused,
                               // false for resumed
+
+        // Lightweight always-on PFC pause count & duration counters per priority (0..7)
+        std::array<uint64_t, 8> nPfcPauseCount{};
+        std::array<uint64_t, 8> nPfcResumeCount{};
+        std::array<uint64_t, 8> nPfcPauseDurationNs{};
+        std::array<bool, 8> bCurrentlyPaused{};
+        std::array<uint64_t, 8> nLastPauseStartNs{};
 
         // For now we only support FifoQueueDiscEcn as inner queue
         std::vector<std::shared_ptr<FifoQueueDiscEcn::Stats>>

@@ -127,6 +127,11 @@ DcbBaseApplication::GetTypeId()
                           "Allocate unique responder dQPN per RC QP (Jakiro Eq. 1)",
                           BooleanValue(false),
                           MakeBooleanAccessor(&DcbBaseApplication::m_uniqueDstQp),
+                          MakeBooleanChecker())
+            .AddAttribute("EcnEnabled",
+                          "Stamp IP ECN ECT1 on outgoing flow ToS (disable for RFC 3168 TCP UseEcn control)",
+                          BooleanValue(true),
+                          MakeBooleanAccessor(&DcbBaseApplication::m_ecnEnabled),
                           MakeBooleanChecker());
     return tid;
 }

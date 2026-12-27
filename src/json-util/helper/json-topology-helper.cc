@@ -319,6 +319,26 @@ struct LinkConfig
     Time delay;
 };
 
+static DataRate
+ParseDataRate(const std::string& rateStr)
+{
+    auto endsWith = [&](const std::string& suffix) {
+        return rateStr.size() > suffix.size() &&
+               rateStr.compare(rateStr.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    if (endsWith("Tbps"))
+    {
+        double v = std::stod(rateStr.substr(0, rateStr.size() - 4));
+        return DataRate(static_cast<uint64_t>(std::llround(v * 1e12)));
+    }
+    if (endsWith("Tb/s"))
+    {
+        double v = std::stod(rateStr.substr(0, rateStr.size() - 4));
+        return DataRate(static_cast<uint64_t>(std::llround(v * 1e12)));
+    }
+    return DataRate(rateStr);
+}
+
 typedef std::map<std::string, LinkConfig> LinkConfigMap;
 
 static std::unique_ptr<LinkConfigMap>
@@ -333,7 +353,7 @@ ConstructLinkConfig(const boost::json::array& linkConfigArray)
             JsonGetStringOrRaise(linkConfig.as_object(), "rate", "rate is not found");
         std::string delay =
             JsonGetStringOrRaise(linkConfig.as_object(), "delay", "delay is not found");
-        linkConfigMap->insert({linkName, {DataRate(rate), Time(delay)}});
+        linkConfigMap->insert({linkName, {ParseDataRate(rate), Time(delay)}});
     }
     return linkConfigMap;
 }
@@ -356,7 +376,7 @@ static void InstallLink(const LinkConfig& linkConfig,
             std::string failBandwidthStr = JsonGetStringOrRaise((*linkFailureConfigObj), "FailBandwidth", "FailBandwidth is not found");
             Time startTime = Time(startTimeStr);
             Time lastingTime = Time(lastingTimeStr);
-            DataRate failBandwidth = DataRate(failBandwidthStr);
+            DataRate failBandwidth = ParseDataRate(failBandwidthStr);
             Ptr<DcbNetDevice> srcDev = node1->GetId() == srcNode ? dev1 : dev2;
             std::cout<< "Link failure between node " << node1->GetId() << " and node " << node2->GetId() << " from " << startTime.GetNanoSeconds() << " to " << (startTime + lastingTime).GetNanoSeconds() << " with bandwidth " << failBandwidth << std::endl;
             Simulator::ScheduleWithContext(node1->GetId(), startTime, &DcbNetDevice::SetAttribute, srcDev, "DataRate", DataRateValue(failBandwidth));
@@ -722,7 +742,7 @@ BuildTopology(boost::json::object& configObj)
         });
         uint64_t upcallSlowPathBps = FlatMegaflowTable::DEFAULT_SLOWPATH_BPS;
         JsonCallIfExistsString(jObj, "upcallSlowPathBw", [&upcallSlowPathBps](std::string s) {
-            upcallSlowPathBps = DataRate(s).GetBitRate();
+            upcallSlowPathBps = ParseDataRate(s).GetBitRate();
         });
         uint64_t upcallPerFlowDelayNs = FlatMegaflowTable::DEFAULT_PER_FLOW_DELAY_NS;
         JsonCallIfExistsString(jObj, "upcallPerFlowLatency", [&upcallPerFlowDelayNs](std::string s) {
@@ -995,7 +1015,7 @@ BuildTopology(boost::json::object& configObj)
                     vCfg.innerMac = Mac48Address(s.c_str());
                 });
                 JsonCallIfExistsString(vObj, "bw", [&vCfg](std::string s) {
-                    vCfg.bwCeilingBps = DataRate(s).GetBitRate();
+                    vCfg.bwCeilingBps = ParseDataRate(s).GetBitRate();
                 });
                 if (vObj.find("roceWeight") != vObj.end())
                 {
@@ -1006,7 +1026,7 @@ BuildTopology(boost::json::object& configObj)
                     vCfg.tcpWeight = ConvertToDouble(vObj.find("tcpWeight")->value());
                 }
                 JsonCallIfExistsString(vObj, "txShaper", [&vCfg](std::string s) {
-                    vCfg.txShaperBps = DataRate(s).GetBitRate();
+                    vCfg.txShaperBps = ParseDataRate(s).GetBitRate();
                 });
                 if (vObj.find("rcQpQuota") != vObj.end())
                 {
@@ -1297,7 +1317,7 @@ BuildTopology(boost::json::object& configObj)
                 if (evType == "updateVnicQoS")
                 {
                     uint64_t bwBps =
-                        DataRate(JsonGetStringOrRaise(evObj, "bw", "event missing bw"))
+                        ParseDataRate(JsonGetStringOrRaise(evObj, "bw", "event missing bw"))
                             .GetBitRate();
                     double rw = (evObj.find("roceWeight") != evObj.end())
                                     ? ConvertToDouble(evObj.find("roceWeight")->value())
@@ -1318,7 +1338,8 @@ BuildTopology(boost::json::object& configObj)
                 else if (evType == "updateVnicTxShaper")
                 {
                     uint64_t shaperBps =
-                        DataRate(JsonGetStringOrRaise(evObj, "txShaper", "event missing txShaper"))
+                        ParseDataRate(
+                            JsonGetStringOrRaise(evObj, "txShaper", "event missing txShaper"))
                             .GetBitRate();
                     Simulator::ScheduleWithContext(targetNode->GetId(),
                                                    evTime,
@@ -1329,7 +1350,8 @@ BuildTopology(boost::json::object& configObj)
                 }
                 else if (evType == "updateHostRoceRateCap")
                 {
-                    DataRate cap(JsonGetStringOrRaise(evObj, "rateCap", "event missing rateCap"));
+                    DataRate cap =
+                        ParseDataRate(JsonGetStringOrRaise(evObj, "rateCap", "event missing rateCap"));
                     Simulator::ScheduleWithContext(targetNode->GetId(),
                                                    evTime,
                                                    MakeEvent([targetNode, cap]() {

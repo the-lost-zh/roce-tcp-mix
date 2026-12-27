@@ -562,6 +562,31 @@ PausableQueueDisc::Stats::Stats(Ptr<PausableQueueDisc> qdisc)
 void
 PausableQueueDisc::Stats::RecordPauseResume(uint32_t prio, bool paused)
 {
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    if (prio < nPfcPauseCount.size())
+    {
+        if (paused)
+        {
+            ++nPfcPauseCount[prio];
+            if (!bCurrentlyPaused[prio])
+            {
+                bCurrentlyPaused[prio] = true;
+                nLastPauseStartNs[prio] = nowNs;
+            }
+        }
+        else
+        {
+            ++nPfcResumeCount[prio];
+            if (bCurrentlyPaused[prio])
+            {
+                if (nowNs > nLastPauseStartNs[prio])
+                {
+                    nPfcPauseDurationNs[prio] += (nowNs - nLastPauseStartNs[prio]);
+                }
+                bCurrentlyPaused[prio] = false;
+            }
+        }
+    }
     if (bDetailedQlengthStats)
     {
         vPauseResumeTime.emplace_back(Simulator::Now(), prio, paused);
@@ -571,7 +596,18 @@ PausableQueueDisc::Stats::RecordPauseResume(uint32_t prio, bool paused)
 void
 PausableQueueDisc::Stats::CollectAndCheck()
 {
+    // Finalize any priority still paused at simulation stop (idempotent across calls)
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    for (std::size_t p = 0; p < bCurrentlyPaused.size(); ++p)
+    {
+        if (bCurrentlyPaused[p] && nowNs > nLastPauseStartNs[p])
+        {
+            nPfcPauseDurationNs[p] += (nowNs - nLastPauseStartNs[p]);
+            nLastPauseStartNs[p] = nowNs;
+        }
+    }
     // Collect the statistics from each inner queue
+    vQueueStats.clear();
     for (uint8_t i = 0; i < m_qdisc->GetNQueueDiscClasses(); i++)
     {
         Ptr<FifoQueueDiscEcn> qd =

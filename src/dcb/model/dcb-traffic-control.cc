@@ -191,6 +191,11 @@ DcbTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
                                             pkt->GetSize());
     if (!success)
     {
+        ++m_mmuDropPkts;
+        m_mmuDropBytes += pkt->GetSize();
+        auto& entry = m_mmuDropByPortPrio[{outPortIndex, outQueuePriority}];
+        ++entry.first;
+        entry.second += pkt->GetSize();
         m_bufferOverflowTrace(pkt);
         return;
     }

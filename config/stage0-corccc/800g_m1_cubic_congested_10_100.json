@@ -1,0 +1,243 @@
+{
+  "inputFile": {
+    "topo": "config/topo/jakiro-3host.txt"
+  },
+  "outputFile": {
+    "resultFile": "output/stage0-baseline/800g_m1_cubic_congested_10_100.json"
+  },
+  "runtimeConfig": {
+    "seed": 42,
+    "runningTime": "0.0100s",
+    "stopTime": "0.1100s"
+  },
+  "defaultConfig": {
+    "TcpL4Protocol": {
+      "SocketType": "ns3::TcpCubic"
+    },
+    "TcpSocket": {
+      "DelAckCount": 1,
+      "InitialCwnd": 10,
+      "SndBufSize": 67108864,
+      "RcvBufSize": 67108864,
+      "SegmentSize": 4056,
+      "ConnTimeout": "200us",
+      "ConnCount": 100,
+      "DataRetries": 100
+    },
+    "TcpSocketBase": {
+      "Timestamp": false,
+      "MinRto": "200us",
+      "ClockGranularity": "1us",
+      "UseEcn": "Off"
+    },
+    "TcpSocketState": {
+      "EnablePacing": false,
+      "MaxPacingRate": "1600Gbps"
+    },
+    "RoCEv2Socket": {
+      "RetxMode": "GBN",
+      "CNPInterval": "10us",
+      "Rto": "400us"
+    },
+    "RoCEv2Dcqcn": {
+      "RateAIRatio": 0.0005,
+      "HraiRatio": 0.002,
+      "BytesThreshold": 1048576,
+      "AlphaTimerDelay": "50us",
+      "RateTimerDelay": "50us"
+    },
+    "RoCEv2SocketState": {
+      "MinRateRatio": 0.001
+    }
+  },
+  "globalConfig": {
+    "detailedSenderStats": false,
+    "detailedRetxStats": false,
+    "detailedQlengthStats": false,
+    "qlengthRecordInterval": "10us",
+    "detailedThroughputStats": false,
+    "deviceThroughputRecordInterval": "10us"
+  },
+  "jakiroConfig": {
+    "enabled": true,
+    "enableM1Vxlan": true,
+    "enableM2Dhtb": true,
+    "enableM3Rcft": false,
+    "enableM4SgNft": false,
+    "preserveSwitchEcnConfig": true,
+    "meterMode": "DHTB",
+    "dhtbRootBurstBytes": 401408,
+    "dhtbMinLeafBurstBytes": 100352,
+    "mtu": 4256,
+    "defaultVni": 1001,
+    "sampleInterval": "50us",
+    "vnics": [
+      {
+        "name": "VM1",
+        "hostNode": 0,
+        "vni": 1001,
+        "vip": "172.16.1.1",
+        "bw": "800Gbps",
+        "roceWeight": 0.6,
+        "tcpWeight": 0.4
+      },
+      {
+        "name": "VM2",
+        "hostNode": 1,
+        "vni": 1001,
+        "vip": "172.16.1.2",
+        "bw": "800Gbps",
+        "roceWeight": 0.6,
+        "tcpWeight": 0.4
+      },
+      {
+        "name": "VM3",
+        "hostNode": 2,
+        "vni": 1001,
+        "vip": "172.16.1.3",
+        "bw": "800Gbps",
+        "roceWeight": 0.6,
+        "tcpWeight": 0.4
+      }
+    ],
+    "events": []
+  },
+  "topologyConfig": {
+    "flowControlConfig": [
+      {
+        "nodes": "host",
+        "trafficControlLayer": "ns3::TrafficControlLayer",
+        "trafficControlLayerConfig": {},
+        "flowControlPort": "ns3::DcbPfcPort",
+        "flowControlPortConfig": {
+          "EnableIngressControl": true,
+          "EnableEgressControl": true,
+          "EnableVec": 72
+        },
+        "outerQueueDisc": "ns3::PausableQueueDisc",
+        "outerQueueDiscConfig": {
+          "FcEnabled": true
+        },
+        "innerQueueDisc": "ns3::FifoQueueDiscEcn",
+        "innerQueueDiscConfig": {
+          "MaxSize": "64MiB"
+        }
+      },
+      {
+        "nodes": "switch",
+        "bufferSize": "13561472B",
+        "bufferPerPort": "0B",
+        "numQueuePerPort": 8,
+        "numLosslessQueue": 2,
+        "trafficControlLayer": "ns3::DcbTrafficControl",
+        "trafficControlLayerConfig": {},
+        "flowControlPort": "ns3::DcbPfcPort",
+        "flowControlPortConfig": {
+          "EnableIngressControl": true,
+          "EnableEgressControl": true,
+          "EnableVec": 72
+        },
+        "flowControlMmuQueue": "ns3::DcbPfcMmuQueue",
+        "flowControlMmuQueueConfig": {
+          "ReserveSize": "65536B",
+          "ResumeOffset": "49152B",
+          "IsDynamicThreshold": true,
+          "DtShift": 2
+        },
+        "outerQueueDisc": "ns3::PausableQueueDisc",
+        "outerQueueDiscConfig": {
+          "FcEnabled": true
+        },
+        "innerQueueDisc": "ns3::FifoQueueDiscEcn",
+        "innerQueueDiscConfig": {
+          "MaxSize": "64MiB",
+          "EcnKMin": "1638400B",
+          "EcnKMax": "4915200B",
+          "EcnPMax": 0.2
+        }
+      }
+    ],
+    "linkConfig": [
+      {
+        "links": "0",
+        "rate": "800Gbps",
+        "delay": "2us"
+      },
+      {
+        "links": "1",
+        "rate": "800Gbps",
+        "delay": "2us"
+      }
+    ]
+  },
+  "applicationConfig": [
+    {
+      "appType": "ns3::DcbTrafficGenApplication",
+      "nodes": "[0]",
+      "protocolGroup": "TCP",
+      "applicationConfig": {
+        "SendEnabled": true,
+        "ReceiveEnabled": false,
+        "EcnEnabled": false,
+        "FlowPriority": 0,
+        "TrafficPattern": "SendOnce",
+        "ConcurrentFlows": 100,
+        "CustomMss": 4056,
+        "TrafficSizeBytes": 80000000,
+        "TrafficLoad": 0.0,
+        "DestFixed": true,
+        "DestinationNode": 2,
+        "LocalVip": "172.16.1.1",
+        "DestVip": "172.16.1.3",
+        "TcpDstPort": 201
+      },
+      "startTime": "0.1000s",
+      "stopTime": "0.1100s"
+    },
+    {
+      "appType": "ns3::DcbTrafficGenApplication",
+      "nodes": "[1]",
+      "protocolGroup": "RoCEv2",
+      "applicationConfig": {
+        "CongestionType": "ns3::RoCEv2Dcqcn",
+        "SendEnabled": true,
+        "ReceiveEnabled": false,
+        "FlowPriority": 3,
+        "TrafficPattern": "SendOnce",
+        "ConcurrentFlows": 10,
+        "CustomMss": 4096,
+        "TrafficSizeBytes": 160000000,
+        "TrafficLoad": 0.0,
+        "DestFixed": true,
+        "DestinationNode": 2,
+        "LocalVip": "172.16.1.2",
+        "DestVip": "172.16.1.3"
+      },
+      "startTime": "0.1000s",
+      "stopTime": "0.1100s"
+    },
+    {
+      "appType": "ns3::DcbTrafficGenApplication",
+      "nodes": "[2]",
+      "protocolGroup": "TCP",
+      "applicationConfig": {
+        "SendEnabled": false,
+        "EcnEnabled": false,
+        "LocalVip": "172.16.1.3",
+        "TcpDstPort": 201
+      },
+      "startTime": "0.099s"
+    },
+    {
+      "appType": "ns3::DcbTrafficGenApplication",
+      "nodes": "[2]",
+      "protocolGroup": "RoCEv2",
+      "applicationConfig": {
+        "SendEnabled": false,
+        "RecvPriority": 3,
+        "LocalVip": "172.16.1.3"
+      },
+      "startTime": "0.099s"
+    }
+  ]
+}

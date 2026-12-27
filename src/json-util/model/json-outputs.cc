@@ -18,6 +18,7 @@
  */
 #include "json-outputs.h"
 
+#include "ns3/dcb-traffic-control.h"
 #include "ns3/dcb-traffic-gen-application.h"
 #include "ns3/fifo-queue-disc-ecn.h"
 #include "ns3/jakiro-traffic-control.h"
@@ -149,6 +150,92 @@ OutputStats(boost::json::object& conf,
         ConstructSwitchStats(topology, switchStatsObj, startTime, finishTime);
     }
     outputObj["switchStatistics"] = switchStatsObj.find("switchStats")->value();
+
+    // Aggregate lightweight PFC pause count/duration & switch queue/drop metrics across all nodes
+    {
+        uint64_t hostPfcPauses = 0;
+        uint64_t hostPfcDurationNs = 0;
+        uint64_t switchPfcPauses = 0;
+        uint64_t switchPfcDurationNs = 0;
+        uint64_t switchMmuDropPkts = 0;
+        uint64_t switchMmuDropBytes = 0;
+        uint64_t switchQdiscDropPkts = 0;
+        uint64_t switchQdiscDropBytes = 0;
+        uint32_t maxSwitchQueueBytes = 0;
+
+        for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
+        {
+            Ptr<Node> node = topology->GetNode(nIdx).nodePtr;
+            const bool isHost = topology->IsHost(nIdx);
+            if (!isHost)
+            {
+                Ptr<DcbTrafficControl> swTc = node->GetObject<DcbTrafficControl>();
+                if (swTc)
+                {
+                    switchMmuDropPkts += swTc->GetTotalMmuDropPkts();
+                    switchMmuDropBytes += swTc->GetTotalMmuDropBytes();
+                }
+            }
+            for (uint32_t devi = 0; devi < node->GetNDevices(); ++devi)
+            {
+                Ptr<DcbNetDevice> dev = DynamicCast<DcbNetDevice>(node->GetDevice(devi));
+                if (!dev)
+                {
+                    continue;
+                }
+                Ptr<PausableQueueDisc> pqd = dev->GetQueueDisc();
+                if (!pqd)
+                {
+                    continue;
+                }
+                auto pStats = pqd->GetStats();
+                for (std::size_t p = 0; p < pStats->nPfcPauseCount.size(); ++p)
+                {
+                    if (isHost)
+                    {
+                        hostPfcPauses += pStats->nPfcPauseCount[p];
+                        hostPfcDurationNs += pStats->nPfcPauseDurationNs[p];
+                    }
+                    else
+                    {
+                        switchPfcPauses += pStats->nPfcPauseCount[p];
+                        switchPfcDurationNs += pStats->nPfcPauseDurationNs[p];
+                    }
+                }
+                if (!isHost)
+                {
+                    for (uint32_t q = 0; q < pqd->GetNQueueDiscClasses(); ++q)
+                    {
+                        Ptr<QueueDisc> innerQd = pqd->GetQueueDiscClass(q)->GetQueueDisc();
+                        if (innerQd)
+                        {
+                            const auto qdSt = innerQd->QueueDisc::GetStats();
+                            switchQdiscDropPkts += qdSt.nTotalDroppedPackets;
+                            switchQdiscDropBytes += qdSt.nTotalDroppedBytes;
+                        }
+                    }
+                    for (const auto& qs : pStats->vQueueStats)
+                    {
+                        maxSwitchQueueBytes = std::max(maxSwitchQueueBytes, qs->nMaxQLengthBytes);
+                    }
+                }
+            }
+        }
+        auto& ov = outputObj["overallStatistics"].as_object();
+        ov["hostPfcPauseCount"] = hostPfcPauses;
+        ov["hostPfcPauseDurationNs"] = hostPfcDurationNs;
+        ov["switchPfcPauseCount"] = switchPfcPauses;
+        ov["switchPfcPauseDurationNs"] = switchPfcDurationNs;
+        ov["totalPfcPauseCount"] = hostPfcPauses + switchPfcPauses;
+        ov["totalPfcPauseDurationNs"] = hostPfcDurationNs + switchPfcDurationNs;
+        ov["switchMmuDropPkts"] = switchMmuDropPkts;
+        ov["switchMmuDropBytes"] = switchMmuDropBytes;
+        ov["switchQdiscDropPkts"] = switchQdiscDropPkts;
+        ov["switchQdiscDropBytes"] = switchQdiscDropBytes;
+        ov["totalSwitchDropPkts"] = switchMmuDropPkts + switchQdiscDropPkts;
+        ov["totalSwitchDropBytes"] = switchMmuDropBytes + switchQdiscDropBytes;
+        ov["maxSwitchQueueBytes"] = maxSwitchQueueBytes;
+    }
 
     // Export Jakiro statistics if JakiroTrafficControl is active on any host
     boost::json::array jakiroVnicsArray;
@@ -504,6 +591,13 @@ ConstructSenderFlowStats(ApplicationContainer& apps, FlowStatsObjMap& mFlowStats
                                     {"dstAddr", flowIdentifier.GetDstAddrString()},
                                     {"dstPort", flowIdentifier.dstPort}};
             (*flowStatsObj)["flowType"] = appStats->appFlowType;
+            const char* protoName =
+                (app->GetProtoGroup() == DcbBaseApplication::ProtocolGroup::TCP)
+                    ? "TCP"
+                    : ((app->GetProtoGroup() == DcbBaseApplication::ProtocolGroup::RoCEv2)
+                           ? "RoCEv2"
+                           : "RAW_UDP");
+            (*flowStatsObj)["protocolGroup"] = protoName;
             if (tgAppStats != nullptr)
             {
                 (*flowStatsObj)["flowTag"] = tgAppStats->mFlowStats[flowIdentifier]->flowTag;
@@ -912,6 +1006,12 @@ ConstructSwitchStats(Ptr<DcTopology> topology,
         boost::json::object localSwitchStatsObj;
         boost::json::array localSwitchStatsArray;
         localSwitchStatsObj.emplace("switchId", topology->GetNodeIndex(switchIter->nodePtr));
+        Ptr<DcbTrafficControl> swDcbTc = switchIter->nodePtr->GetObject<DcbTrafficControl>();
+        if (swDcbTc)
+        {
+            localSwitchStatsObj.emplace("mmuDropPkts", swDcbTc->GetTotalMmuDropPkts());
+            localSwitchStatsObj.emplace("mmuDropBytes", swDcbTc->GetTotalMmuDropBytes());
+        }
         const uint32_t ndev = switchIter->nodePtr->GetNDevices();
         // Iterate all the devices of the switch
         for (uint32_t devi = 0; devi < ndev; devi++)
@@ -938,9 +1038,32 @@ ConstructSwitchStats(Ptr<DcTopology> topology,
             for (std::shared_ptr<FifoQueueDiscEcn::Stats> qStats : pStats->vQueueStats)
             {
                 boost::json::object queueStatsObj;
-                queueStatsObj.emplace("queueId", qIdx++);
+                const uint8_t curQ = qIdx++;
+                queueStatsObj.emplace("queueId", curQ);
                 queueStatsObj.emplace("maxQLengthPackets", qStats->nMaxQLengthPackets);
                 queueStatsObj.emplace("maxQLengthBytes", qStats->nMaxQLengthBytes);
+                if (curQ < pStats->nPfcPauseCount.size())
+                {
+                    queueStatsObj.emplace("pfcPauseCount", pStats->nPfcPauseCount[curQ]);
+                    queueStatsObj.emplace("pfcResumeCount", pStats->nPfcResumeCount[curQ]);
+                    queueStatsObj.emplace("pfcPauseDurationNs", pStats->nPfcPauseDurationNs[curQ]);
+                }
+                if (curQ < pqd->GetNQueueDiscClasses())
+                {
+                    Ptr<QueueDisc> innerQd = pqd->GetQueueDiscClass(curQ)->GetQueueDisc();
+                    if (innerQd)
+                    {
+                        const auto qdSt = innerQd->QueueDisc::GetStats();
+                        queueStatsObj.emplace("qdiscDropPkts", qdSt.nTotalDroppedPackets);
+                        queueStatsObj.emplace("qdiscDropBytes", qdSt.nTotalDroppedBytes);
+                    }
+                }
+                if (swDcbTc)
+                {
+                    const auto mmuDrops = swDcbTc->GetPortQueueMmuDrops(devi, curQ);
+                    queueStatsObj.emplace("mmuDropPkts", mmuDrops.first);
+                    queueStatsObj.emplace("mmuDropBytes", mmuDrops.second);
+                }
 
                 // Calculate average and percentile queue length
                 // The calculate is only precise when detailedQlengthStats is false
@@ -1053,10 +1176,15 @@ ConstructSwitchStats(Ptr<DcTopology> topology,
             // After iterating all the queues, add the pause/resume status to each queue
             for (const auto& [time, prio, pr] : pStats->vPauseResumeTime)
             {
-                // The time is the time when the pause/resume happens
-                // The prio is the priority of the pause/resume
-                // The pr is the pause/resume status
+                if (prio >= portStatsArray.size())
+                {
+                    continue;
+                }
                 boost::json::object& queueStatsObj = portStatsArray[prio].as_object();
+                if (queueStatsObj.find("pfcTime") == queueStatsObj.end())
+                {
+                    continue;
+                }
                 boost::json::array& pfcTimeArray = queueStatsObj["pfcTime"].as_array();
                 pfcTimeArray.emplace_back(
                     boost::json::object{{"timeNs", time.GetNanoSeconds()},
@@ -1088,6 +1216,12 @@ ConstructPPFCSwitchStats(Ptr<DcTopology> topology,
         boost::json::object localSwitchStatsObj;
         boost::json::array localSwitchStatsArray;
         localSwitchStatsObj.emplace("switchId", topology->GetNodeIndex(switchIter->nodePtr));
+        Ptr<DcbTrafficControl> swDcbTc = switchIter->nodePtr->GetObject<DcbTrafficControl>();
+        if (swDcbTc)
+        {
+            localSwitchStatsObj.emplace("mmuDropPkts", swDcbTc->GetTotalMmuDropPkts());
+            localSwitchStatsObj.emplace("mmuDropBytes", swDcbTc->GetTotalMmuDropBytes());
+        }
         const uint32_t ndev = switchIter->nodePtr->GetNDevices();
         // Iterate all the devices of the switch
         for (uint32_t devi = 0; devi < ndev; devi++)
@@ -1115,9 +1249,26 @@ ConstructPPFCSwitchStats(Ptr<DcTopology> topology,
             for (std::shared_ptr<FifoQueueDiscEcn::Stats> qStats : pStats->vQueueStats)
             {
                 boost::json::object queueStatsObj;
-                queueStatsObj.emplace("queueId", qIdx++);
+                const uint8_t curQ = qIdx++;
+                queueStatsObj.emplace("queueId", curQ);
                 queueStatsObj.emplace("maxQLengthPackets", qStats->nMaxQLengthPackets);
                 queueStatsObj.emplace("maxQLengthBytes", qStats->nMaxQLengthBytes);
+                if (curQ < pqd->GetNQueueDiscClasses())
+                {
+                    Ptr<QueueDisc> innerQd = pqd->GetQueueDiscClass(curQ)->GetQueueDisc();
+                    if (innerQd)
+                    {
+                        const auto qdSt = innerQd->QueueDisc::GetStats();
+                        queueStatsObj.emplace("qdiscDropPkts", qdSt.nTotalDroppedPackets);
+                        queueStatsObj.emplace("qdiscDropBytes", qdSt.nTotalDroppedBytes);
+                    }
+                }
+                if (swDcbTc)
+                {
+                    const auto mmuDrops = swDcbTc->GetPortQueueMmuDrops(devi, curQ);
+                    queueStatsObj.emplace("mmuDropPkts", mmuDrops.first);
+                    queueStatsObj.emplace("mmuDropBytes", mmuDrops.second);
+                }
 
                 // Calculate average and percentile queue length
                 // The calculate is only precise when detailedSwitchStats is false
@@ -1212,10 +1363,15 @@ ConstructPPFCSwitchStats(Ptr<DcTopology> topology,
             // After iterating all the queues, add the pause/resume status to each queue
             for (const auto& [time, prio, pr] : pStats->vPauseResumeTime)
             {
-                // The time is the time when the pause/resume happens
-                // The prio is the priority of the pause/resume
-                // The pr is the pause/resume status
+                if (prio >= portStatsArray.size())
+                {
+                    continue;
+                }
                 boost::json::object& queueStatsObj = portStatsArray[prio].as_object();
+                if (queueStatsObj.find("pfcTime") == queueStatsObj.end())
+                {
+                    continue;
+                }
                 boost::json::array& pfcTimeArray = queueStatsObj["pfcTime"].as_array();
                 pfcTimeArray.emplace_back(
                     boost::json::object{{"timeNs", time.GetNanoSeconds()},
