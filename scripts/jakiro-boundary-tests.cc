@@ -105,9 +105,9 @@ HotQos()
     Check(meter.GetRootBucket().tokensScaled == 0, "new-rate settlement");
     p.wireBytes = 500;
     meter.MeterPacket(p, 200);
-    Check(meter.GetRootBucket().tokensScaled == 0, "DHTB incurred debt");
+    const auto debt = meter.GetRootBucket().tokensScaled;
     meter.Configure(8000000000ULL, 1, 0, 4096, 4096, 200);
-    Check(meter.GetRootBucket().tokensScaled == 0, "empty root after hot update");
+    Check(debt < 0 && debt == meter.GetRootBucket().tokensScaled, "debt after update");
 
     DhtbMeter callbackMeter(8000000000ULL, 1, 0, 4096, 4096);
     p.wireBytes = 4096;
@@ -130,25 +130,27 @@ RootFloor()
     meter.MeterPacket(p, 0);
     p.wireBytes = 500;
     Check(meter.MeterPacket(p, 0) == DhtbDecision::MARK_ECN, "expected RoCE CE");
-    Check(meter.GetRootBucket().tokensScaled == 0, "marked packet must spend remaining credit");
+    Check(meter.GetRootBucket().tokensScaled == -404 * 1024, "marked packet must record root debt");
     Check(meter.GetRoceLeafBucket().tokensScaled == 96 * 1024, "yellow leaf charged");
     p.streamClass = JakiroStreamClass::TCP;
     Check(meter.MeterPacket(p, 100) == DhtbDecision::PASS, "green leaf protection");
-    Check(meter.GetRootBucket().tokensScaled == 0, "green packet incurred debt");
+    Check(meter.GetRootBucket().tokensScaled == -804 * 1024, "green packet must record root debt");
     p.wireBytes = 4096;
     Check(meter.MeterPacket(p, 200) == DhtbDecision::DROP, "expected greedy TCP drop");
-    Check(meter.GetRootBucket().tokensScaled == 100 * 1024, "dropped packet charged");
+    Check(meter.GetRootBucket().tokensScaled == -704 * 1024, "dropped packet charged");
     meter.SetMarkEcnForTcp(true);
     p.innerEcn = 1;
     Check(meter.MeterPacket(p, 200) == DhtbDecision::MARK_ECN, "expected TCP CE");
-    Check(meter.GetRootBucket().tokensScaled == 0, "marked TCP incurred debt");
+    Check(meter.GetRootBucket().tokensScaled == -4096 * 1024, "root debt must clamp at -burst");
+    Check(meter.MeterPacket(p, 200) == DhtbDecision::MARK_ECN, "expected clamped TCP CE");
+    Check(meter.GetRootBucket().tokensScaled == -4096 * 1024, "root debt exceeded -burst");
     meter.SetMode(JakiroMeterMode::STB);
-    meter.MeterPacket(p, 200);
     meter.Configure(8000000000ULL, 0.5, 0.5, 4096, 4096, 200);
     Check(meter.GetRootBucket().tokensScaled == -4096 * 1024, "STB debt after update");
     meter.SetMode(JakiroMeterMode::DHTB);
-    Check(meter.GetRootBucket().tokensScaled == 0, "STB debt leaked into DHTB");
-    Check(meter.MeterPacket(p, 4296) == DhtbDecision::PASS, "full root after refill");
+    Check(meter.GetRootBucket().tokensScaled == -4096 * 1024, "DHTB debt preserved");
+    Check(meter.MeterPacket(p, 8392) == DhtbDecision::PASS, "full root after debt repayment");
+    Check(meter.GetRootBucket().tokensScaled == 0, "expected empty root after full pass");
 }
 
 void

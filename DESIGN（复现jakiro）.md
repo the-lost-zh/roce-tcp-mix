@@ -112,11 +112,11 @@
 2. **分布式无队列双色打色与 Selective Feedback 决策函数**：
    每个桶独立按懒时钟补充令牌 $T \leftarrow \min(B, T + R \cdot \Delta t / 8)$，**绝不缓存排队数据包**：
    - **Leaf TB 打色**：若对应协议桶 $T_{\text{leaf}} \ge L$，扣减 $T_{\text{leaf}} \leftarrow T_{\text{leaf}} - L$ 并打标 **`Green`**（处于 *Borrowed state*：$r^i_{\text{class}} < w^i_{\text{class}} C^i$）；否则不扣减并打标 **`Yellow`**（处于 *Borrowing state*：$r^i_{\text{class}} > w^i_{\text{class}} C^i$）。
-   - **DHTB 根桶扣减下限**为 0。所有放行包（含 ECN 标记包）都扣减至多当前余额，丢弃包不扣。STB 单桶对照保留原有一个桶深的负债下限。
+   - **Root TB 扣减下限**：Root 桶保留一个桶深的有限负债务下限（$-B_{\text{root}}$），所有实际放行包（`PASS` 与 `MARK_ECN`）均记账扣减至多到 $-B_{\text{root}}$，丢弃包（`DROP`）不扣减；Leaf 桶下限始终为 0。
    - **Root TB 打色**：若 $T_{\text{root}} \ge L$，打标 **`Green`**（未饱和）；否则打标 **`Red`**（总带宽饱和）。
    - **Greedy 态判定与选择性反馈（Figure 3）**：
      $$\text{isGreedy} \iff (\text{Tag}_1 == \text{Yellow}) \land (\text{Tag}_2 == \text{Red})$$
-     - 若 `isGreedy == false`：**静默放行（`PASS`）**，扣减 $T_{\text{root}} \leftarrow \max(0, T_{\text{root}} - L)$（允许空闲带宽跨协议自由借用，且保护未超标的 `Green` 类继续提速夺回保底带宽）；
+     - 若 `isGreedy == false`：**静默放行（`PASS`）**，扣减 $T_{\text{root}} \leftarrow \max(-B_{\text{root}}, T_{\text{root}} - L)$（允许空闲带宽跨协议自由借用，且保护未超标的 `Green` 类继续提速夺回保底带宽）；
      - 若 `isGreedy == true` 且为 **RoCEv2**：执行 **`mark ECN`**（将内层 IPv4 头置为 `ECN_CE`，放行报文并扣减 $T_{\text{root}}$，接收端 RNIC/`RoCEv2Socket` 立即生成 `CNP` 驱动发送端硬件 `DCQCN` 降速，零丢包）；
      - 若 `isGreedy == true` 且为 **TCP**：执行 **`drop`**（丢弃该 TCP 数据包，不扣减 $T_{\text{root}}$，驱动发送端 TCP 降窗；可选支持对 DCTCP 打 ECN）。
    - **与现有调度器的映射关系**：现有 `PausableQueueDisc`（SP/WDRR）负责物理网卡出向无损/有损优先级队列调度；新增 `DhtbMeter` 负责 RX 端（及可选对比实验）无队列协议间加权速率限制，并提供一键降级为单桶 **`STB`（Single Token Bucket，仅保留 `Root TB`）** 的开关用于复现 Figure 4(c)。
@@ -225,7 +225,7 @@ enum class DhtbDecision : uint8_t { PASS = 0, MARK_ECN = 1, DROP = 2 };
 struct alignas(64) TwoColorTokenBucket {
     int64_t  tokensScaled{0};      // 1/1024 Byte 精度定点数
     int64_t  burstScaled{0};       // 桶容量上限 B * 1024
-    int64_t  minFloorScaled{0};    // DHTB 各桶为 0，只有 STB 对照的根桶为 -burstScaled
+    int64_t  minFloorScaled{0};    // Leaf 桶为 0；Root 桶（DHTB 与 STB）为 -burstScaled
     uint64_t rateBps{0};           // R_{assured} 或 R_{ceiling} (bps)
     uint64_t lastNs{0};            // 上次更新时间戳 (ns)
     uint64_t passCount{0};
