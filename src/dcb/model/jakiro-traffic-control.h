@@ -16,6 +16,7 @@
 #include "ns3/nstime.h"
 #include "ns3/traffic-control-layer.h"
 
+#include <deque>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -137,11 +138,34 @@ class JakiroTrafficControl : public TrafficControlLayer
                                  JakiroVnic* vnic,
                                  uint64_t nowNs,
                                  M4EvalCounters* outEval = nullptr);
+    void DrainVnicRxQueue(uint16_t vnicId);
+
+    struct QueuedRxPacket
+    {
+        Ptr<NetDevice> device;
+        Ptr<Packet> workPkt;
+        Ptr<Packet> traceL4Copy;
+        JakiroPktMeta meta{};
+        uint32_t seqOrPsn{0};
+        uint8_t rxPrio{0};
+        Address from;
+        Address to;
+        uint64_t enqueueNs{0};
+    };
+
+    struct VnicRxShaperState
+    {
+        std::deque<QueuedRxPacket> fifo;
+        uint64_t queuedBytes{0};
+        uint64_t nextFreeNs{0};
+        EventId drainEvent;
+    };
 
     JakiroConfigFlags m_flags{};
     Ipv4Address m_hostPip{"0.0.0.0"};
 
     std::vector<std::unique_ptr<JakiroVnic>> m_vnics;
+    std::vector<VnicRxShaperState> m_vnicRxQueues;
     std::unordered_map<uint32_t, uint16_t> m_vipToVnicIdx;
 
     VltTable m_vltTable;

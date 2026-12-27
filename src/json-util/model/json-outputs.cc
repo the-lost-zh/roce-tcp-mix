@@ -221,6 +221,17 @@ OutputStats(boost::json::object& conf,
             agg.qosEcnMarkPkts += st.qosEcnMarkPkts;
             agg.qosDropPkts += st.qosDropPkts;
             agg.txShaperDropPkts += st.txShaperDropPkts;
+            agg.rxQueueEnqPkts += st.rxQueueEnqPkts;
+            agg.rxQueueDropTcpPkts += st.rxQueueDropTcpPkts;
+            agg.rxQueueDropRocePkts += st.rxQueueDropRocePkts;
+            agg.rxQueueEcnMarkPkts += st.rxQueueEcnMarkPkts;
+            agg.rxQueuePeakBytes = std::max(agg.rxQueuePeakBytes, st.rxQueuePeakBytes);
+            agg.rxQueueRoceDeliveredPkts += st.rxQueueRoceDeliveredPkts;
+            agg.rxQueueRoceDelaySumNs += st.rxQueueRoceDelaySumNs;
+            agg.rxQueueRoceMaxDelayNs =
+                std::max(agg.rxQueueRoceMaxDelayNs, st.rxQueueRoceMaxDelayNs);
+            agg.rxQueueTcpDeliveredPkts += st.rxQueueTcpDeliveredPkts;
+            agg.rxQueueTcpDelaySumNs += st.rxQueueTcpDelaySumNs;
             agg.rcftHits += st.rcftHits;
             agg.rcftMisses += st.rcftMisses;
             agg.rcftQuotaDrops += st.rcftQuotaDrops;
@@ -275,6 +286,22 @@ OutputStats(boost::json::object& conf,
                 {"qosEcnMarkPkts", st.qosEcnMarkPkts},
                 {"qosDropPkts", st.qosDropPkts},
                 {"txShaperDropPkts", st.txShaperDropPkts},
+                {"rxQueueEnqPkts", st.rxQueueEnqPkts},
+                {"rxQueueDropTcpPkts", st.rxQueueDropTcpPkts},
+                {"rxQueueDropRocePkts", st.rxQueueDropRocePkts},
+                {"rxQueueEcnMarkPkts", st.rxQueueEcnMarkPkts},
+                {"rxQueuePeakBytes", st.rxQueuePeakBytes},
+                {"rxQueueRoceAvgDelayUs",
+                 st.rxQueueRoceDeliveredPkts > 0
+                     ? (static_cast<double>(st.rxQueueRoceDelaySumNs) /
+                        static_cast<double>(st.rxQueueRoceDeliveredPkts) / 1000.0)
+                     : 0.0},
+                {"rxQueueRoceMaxDelayUs", static_cast<double>(st.rxQueueRoceMaxDelayNs) / 1000.0},
+                {"rxQueueTcpAvgDelayUs",
+                 st.rxQueueTcpDeliveredPkts > 0
+                     ? (static_cast<double>(st.rxQueueTcpDelaySumNs) /
+                        static_cast<double>(st.rxQueueTcpDeliveredPkts) / 1000.0)
+                     : 0.0},
                 {"rcftCapacity", vnicPtr->GetRcftCapacity()},
                 {"rcftHits", st.rcftHits},
                 {"rcftMisses", st.rcftMisses},
@@ -313,6 +340,13 @@ OutputStats(boost::json::object& conf,
                                  {"qosEcnMarkPkts", agg.qosEcnMarkPkts},
                                  {"qosDropPkts", agg.qosDropPkts},
                                  {"txShaperDropPkts", agg.txShaperDropPkts},
+                                 {"rxQueueEnqPkts", agg.rxQueueEnqPkts},
+                                 {"rxQueueDropTcpPkts", agg.rxQueueDropTcpPkts},
+                                 {"rxQueueDropRocePkts", agg.rxQueueDropRocePkts},
+                                 {"rxQueueEcnMarkPkts", agg.rxQueueEcnMarkPkts},
+                                 {"rxQueuePeakBytes", agg.rxQueuePeakBytes},
+                                 {"rxQueueRoceMaxDelayUs",
+                                  static_cast<double>(agg.rxQueueRoceMaxDelayNs) / 1000.0},
                                  {"rcftHits", agg.rcftHits},
                                  {"rcftMisses", agg.rcftMisses},
                                  {"rcftQuotaDrops", agg.rcftQuotaDrops},

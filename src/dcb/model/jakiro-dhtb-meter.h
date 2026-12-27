@@ -37,7 +37,7 @@ struct alignas(64) TwoColorTokenBucket
 {
     int64_t tokensScaled{0};   // 1/1024 Byte precision fixed-point
     int64_t burstScaled{0};    // Bucket capacity upper bound B * 1024
-    int64_t minFloorScaled{0}; // 0 for Leaf buckets; -burstScaled for Root bucket
+    int64_t minFloorScaled{0}; // Only the STB baseline allows debt down to -burstScaled
     uint64_t rateBps{0};       // R_{assured} or R_{ceiling} (bps)
     uint64_t lastNs{0};        // Last lazy-refill timestamp (ns)
     uint64_t passCount{0};
@@ -72,10 +72,7 @@ class alignas(64) DhtbMeter
     double GetRoceWeight() const { return m_roceWeight; }
     double GetTcpWeight() const { return m_tcpWeight; }
 
-    void SetMode(JakiroMeterMode mode)
-    {
-        m_mode = mode;
-    }
+    void SetMode(JakiroMeterMode mode);
 
     JakiroMeterMode GetMode() const
     {

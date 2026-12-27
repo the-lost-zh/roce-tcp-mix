@@ -26,6 +26,15 @@ DhtbMeter::DhtbMeter(uint64_t ceilingBps, double roceWeight, double tcpWeight,
 }
 
 void
+DhtbMeter::SetMode(JakiroMeterMode mode)
+{
+    m_mode = mode;
+    // Only the STB comparison retains its original one-burst debt allowance.
+    m_root.minFloorScaled = mode == JakiroMeterMode::STB ? -m_root.burstScaled : 0;
+    m_root.tokensScaled = std::max(m_root.tokensScaled, m_root.minFloorScaled);
+}
+
+void
 DhtbMeter::Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
                      uint64_t rootBurstBytes, uint64_t minLeafBurstBytes)
 {
@@ -50,14 +59,14 @@ DhtbMeter::Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
     m_rootBurstBytes = std::max<uint64_t>(4096, rootBurstBytes);
     m_minLeafBurstBytes = std::max<uint64_t>(4096, minLeafBurstBytes);
     auto configureBucket = [this, nowNs](TwoColorTokenBucket& bucket, uint64_t rate,
-                                         uint64_t burst, bool root) {
+                                         uint64_t burst, bool allowDebt) {
         if (m_initialized)
         {
             RefillBucket(bucket, nowNs);
         }
         bucket.rateBps = rate;
         bucket.burstScaled = m_ceilingBps ? static_cast<int64_t>(burst) << TB_SCALE_SHIFT : 0;
-        bucket.minFloorScaled = root ? -bucket.burstScaled : 0;
+        bucket.minFloorScaled = allowDebt ? -bucket.burstScaled : 0;
         bucket.tokensScaled = m_initialized ? std::clamp(bucket.tokensScaled, bucket.minFloorScaled,
                                                          bucket.burstScaled) : bucket.burstScaled;
         if (bucket.tokensScaled == bucket.burstScaled)
@@ -69,7 +78,7 @@ DhtbMeter::Configure(uint64_t ceilingBps, double roceWeight, double tcpWeight,
     auto weighted = [](uint64_t value, double weight) {
         return weight >= 1 ? value : static_cast<uint64_t>(std::round(static_cast<long double>(value) * weight));
     };
-    configureBucket(m_root, ceilingBps, m_rootBurstBytes, true);
+    configureBucket(m_root, ceilingBps, m_rootBurstBytes, m_mode == JakiroMeterMode::STB);
     configureBucket(m_leafRoce, weighted(ceilingBps, m_roceWeight),
                     std::max(m_minLeafBurstBytes, weighted(m_rootBurstBytes, m_roceWeight)), false);
     configureBucket(m_leafTcp, weighted(ceilingBps, m_tcpWeight),

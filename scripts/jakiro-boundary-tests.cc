@@ -105,9 +105,9 @@ HotQos()
     Check(meter.GetRootBucket().tokensScaled == 0, "new-rate settlement");
     p.wireBytes = 500;
     meter.MeterPacket(p, 200);
-    const auto debt = meter.GetRootBucket().tokensScaled;
+    Check(meter.GetRootBucket().tokensScaled == 0, "DHTB incurred debt");
     meter.Configure(8000000000ULL, 1, 0, 4096, 4096, 200);
-    Check(debt < 0 && debt == meter.GetRootBucket().tokensScaled, "debt after update");
+    Check(meter.GetRootBucket().tokensScaled == 0, "empty root after hot update");
 
     DhtbMeter callbackMeter(8000000000ULL, 1, 0, 4096, 4096);
     p.wireBytes = 4096;
@@ -118,6 +118,37 @@ HotQos()
     });
     Simulator::Run();
     Simulator::Destroy();
+}
+
+void
+RootFloor()
+{
+    DhtbMeter meter(8000000000ULL, 0.5, 0.5, 4096, 4096);
+    JakiroPktMeta p{};
+    p.streamClass = JakiroStreamClass::ROCEV2;
+    p.wireBytes = 4000;
+    meter.MeterPacket(p, 0);
+    p.wireBytes = 500;
+    Check(meter.MeterPacket(p, 0) == DhtbDecision::MARK_ECN, "expected RoCE CE");
+    Check(meter.GetRootBucket().tokensScaled == 0, "marked packet must spend remaining credit");
+    Check(meter.GetRoceLeafBucket().tokensScaled == 96 * 1024, "yellow leaf charged");
+    p.streamClass = JakiroStreamClass::TCP;
+    Check(meter.MeterPacket(p, 100) == DhtbDecision::PASS, "green leaf protection");
+    Check(meter.GetRootBucket().tokensScaled == 0, "green packet incurred debt");
+    p.wireBytes = 4096;
+    Check(meter.MeterPacket(p, 200) == DhtbDecision::DROP, "expected greedy TCP drop");
+    Check(meter.GetRootBucket().tokensScaled == 100 * 1024, "dropped packet charged");
+    meter.SetMarkEcnForTcp(true);
+    p.innerEcn = 1;
+    Check(meter.MeterPacket(p, 200) == DhtbDecision::MARK_ECN, "expected TCP CE");
+    Check(meter.GetRootBucket().tokensScaled == 0, "marked TCP incurred debt");
+    meter.SetMode(JakiroMeterMode::STB);
+    meter.MeterPacket(p, 200);
+    meter.Configure(8000000000ULL, 0.5, 0.5, 4096, 4096, 200);
+    Check(meter.GetRootBucket().tokensScaled == -4096 * 1024, "STB debt after update");
+    meter.SetMode(JakiroMeterMode::DHTB);
+    Check(meter.GetRootBucket().tokensScaled == 0, "STB debt leaked into DHTB");
+    Check(meter.MeterPacket(p, 4296) == DhtbDecision::PASS, "full root after refill");
 }
 
 void
@@ -271,7 +302,8 @@ main()
 {
     const std::pair<const char*, void (*)()> cases[] = {
         {"ECN matrix", EcnMatrix}, {"VXLAN entropy", VxlanEntropy}, {"SG protocol", SgProtocol},
-        {"hot QoS", HotQos}, {"token bounds", TokenBounds}, {"shared QP quota", SharedQuota},
+        {"hot QoS", HotQos}, {"root floor", RootFloor},
+        {"token bounds", TokenBounds}, {"shared QP quota", SharedQuota},
         {"QPC-only growth", QpcOnly}, {"tombstone churn", TombstoneChurn},
         {"flat occupancy", FlatOccupancy}, {"queue lifetime", QueueLifetime}};
     for (const auto& test : cases)

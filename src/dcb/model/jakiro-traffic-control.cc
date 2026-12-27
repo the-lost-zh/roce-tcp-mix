@@ -60,6 +60,15 @@ JakiroTrafficControl::DoDispose()
     {
         m_rcftScanEvent.Cancel();
     }
+    for (auto& qSt : m_vnicRxQueues)
+    {
+        if (qSt.drainEvent.IsRunning())
+        {
+            qSt.drainEvent.Cancel();
+        }
+        qSt.fifo.clear();
+    }
+    m_vnicRxQueues.clear();
     m_vnics.clear();
     m_vipToVnicIdx.clear();
     TrafficControlLayer::DoDispose();
@@ -88,6 +97,7 @@ JakiroTrafficControl::AddVnic(const JakiroVnicConfig& cfg)
     JakiroVnicConfig copyCfg = cfg;
     copyCfg.vnicId = idx;
     m_vnics.push_back(std::make_unique<JakiroVnic>(copyCfg, m_flags.enabled && (m_flags.enableM3Rcft || m_qpcCacheModel.IsEnabled())));
+    m_vnicRxQueues.emplace_back();
     m_vipToVnicIdx[copyCfg.vip.Get()] = idx;
     return idx;
 }
@@ -948,8 +958,14 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
         }
     }
 
+    const JakiroRxQueueMode qMode =
+        dstVnic ? dstVnic->GetConfig().rxQueueMode : JakiroRxQueueMode::NONE;
+    const bool runDhtb =
+        m_flags.enableM2Dhtb && dstVnic &&
+        (qMode == JakiroRxQueueMode::NONE || qMode == JakiroRxQueueMode::DHTB_SHARED_SHAPER);
+
     // M2 RX Pipeline Stage (5): 3-node DHTB / STB weighted QoS metering
-    if (m_flags.enableM2Dhtb && dstVnic)
+    if (runDhtb)
     {
         TbTagColor leafColor = TbTagColor::GREEN;
         TbTagColor rootColor = TbTagColor::GREEN;
@@ -1008,6 +1024,158 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
         }
     }
 
+    // Optional per-vNIC shared RX buffer queue (TCP + RDMA sharing 1 FIFO queue)
+    const bool isPureCnp =
+        (meta.streamClass == JakiroStreamClass::ROCEV2 && meta.bthOpcode == 0x80);
+    if (dstVnic && qMode != JakiroRxQueueMode::NONE && !isPureCnp &&
+        (meta.streamClass == JakiroStreamClass::ROCEV2 ||
+         meta.streamClass == JakiroStreamClass::TCP))
+    {
+        const uint64_t ceilBps = dstVnic->GetBwCeilingBps();
+        if (ceilBps == 0)
+        {
+            dstVnic->Stats().qosDropPkts++;
+            if (meta.streamClass == JakiroStreamClass::ROCEV2)
+            {
+                dstVnic->Stats().rxQueueDropRocePkts++;
+            }
+            else
+            {
+                dstVnic->Stats().rxQueueDropTcpPkts++;
+            }
+            return;
+        }
+
+        VnicRxShaperState& qSt = m_vnicRxQueues[dstVnic->GetVnicId()];
+        const uint64_t inflightBytes =
+            (nowNs < qSt.nextFreeNs)
+                ? static_cast<uint64_t>(
+                      (static_cast<unsigned __int128>(qSt.nextFreeNs - nowNs) * ceilBps) /
+                      8000000000ULL)
+                : 0ULL;
+        const uint64_t totalBacklogBytes = qSt.queuedBytes + inflightBytes;
+        const uint64_t maxBytes = dstVnic->GetConfig().rxQueueMaxBytes;
+        const uint64_t ecnBytes = dstVnic->GetConfig().rxQueueEcnBytes;
+
+        // Dual-threshold shared FIFO: drop TCP early at ecnBytes, reserve upper buffer for RoCEv2
+        if (qMode == JakiroRxQueueMode::SHARED_DUAL_THRESH &&
+            meta.streamClass == JakiroStreamClass::TCP &&
+            totalBacklogBytes + meta.wireBytes > ecnBytes)
+        {
+            dstVnic->Stats().qosDropPkts++;
+            dstVnic->Stats().rxQueueDropTcpPkts++;
+            return;
+        }
+
+        // Physical shared buffer capacity tail-drop
+        if (qSt.queuedBytes + meta.wireBytes > maxBytes)
+        {
+            dstVnic->Stats().qosDropPkts++;
+            if (meta.streamClass == JakiroStreamClass::ROCEV2)
+            {
+                dstVnic->Stats().rxQueueDropRocePkts++;
+            }
+            else
+            {
+                dstVnic->Stats().rxQueueDropTcpPkts++;
+            }
+            return;
+        }
+
+        // ECN marking on shared buffer occupancy threshold
+        if ((qMode == JakiroRxQueueMode::SHARED_ECN_FIFO ||
+             qMode == JakiroRxQueueMode::SHARED_DUAL_THRESH) &&
+            totalBacklogBytes >= ecnBytes)
+        {
+            if (meta.streamClass == JakiroStreamClass::ROCEV2 ||
+                innerIp.GetEcn() != Ipv4Header::ECN_NotECT)
+            {
+                innerIp.SetEcn(Ipv4Header::ECN_CE);
+                innerIpModified = true;
+                meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
+                dstVnic->Stats().qosEcnMarkPkts++;
+                dstVnic->Stats().rxQueueEcnMarkPkts++;
+            }
+        }
+
+        Ptr<Packet> qTraceL4Copy = traceOn ? workPkt->Copy() : nullptr;
+        if (innerIpModified && Node::ChecksumEnabled())
+        {
+            innerIp.EnableChecksum();
+        }
+        workPkt->AddHeader(innerIp);
+
+        const uint64_t serviceNs = std::max<uint64_t>(
+            1ULL,
+            static_cast<uint64_t>(
+                (static_cast<unsigned __int128>(meta.wireBytes) * 8000000000ULL + ceilBps - 1) /
+                ceilBps));
+
+        dstVnic->Stats().rxQueueEnqPkts++;
+        if (qSt.fifo.empty() && nowNs >= qSt.nextFreeNs)
+        {
+            // Cut-through immediate delivery when shaper channel is idle
+            qSt.nextFreeNs = nowNs + serviceNs;
+            if (meta.streamClass == JakiroStreamClass::ROCEV2)
+            {
+                dstVnic->Stats().rxQueueRoceDeliveredPkts++;
+            }
+            else
+            {
+                dstVnic->Stats().rxQueueTcpDeliveredPkts++;
+            }
+            dstVnic->RecordRxPacket(meta);
+            if (traceOn)
+            {
+                char qBuf[24]{};
+                std::snprintf(qBuf, sizeof(qBuf), "Q_PRIO%u", static_cast<uint32_t>(rxPrio));
+                JakiroMicroTracer::RecordHostStage(nowNs,
+                                                   nodeId,
+                                                   "RX_DELIVER",
+                                                   meta,
+                                                   seqOrPsn,
+                                                   14u + workPkt->GetSize(),
+                                                   meta.outerEcn,
+                                                   meta.innerEcn,
+                                                   qBuf,
+                                                   "DELIVER_L3",
+                                                   qTraceL4Copy);
+            }
+            TrafficControlLayer::Receive(device,
+                                         workPkt,
+                                         JakiroParser::ETH_P_IPV4,
+                                         from,
+                                         to,
+                                         NetDevice::PACKET_HOST);
+            return;
+        }
+
+        QueuedRxPacket qItem;
+        qItem.device = device;
+        qItem.workPkt = workPkt;
+        qItem.traceL4Copy = qTraceL4Copy;
+        qItem.meta = meta;
+        qItem.seqOrPsn = seqOrPsn;
+        qItem.rxPrio = rxPrio;
+        qItem.from = from;
+        qItem.to = to;
+        qItem.enqueueNs = nowNs;
+        qSt.fifo.push_back(std::move(qItem));
+        qSt.queuedBytes += meta.wireBytes;
+        dstVnic->Stats().rxQueuePeakBytes =
+            std::max(dstVnic->Stats().rxQueuePeakBytes, qSt.queuedBytes + inflightBytes);
+
+        if (!qSt.drainEvent.IsRunning())
+        {
+            const uint64_t waitNs = (qSt.nextFreeNs > nowNs) ? (qSt.nextFreeNs - nowNs) : 0ULL;
+            qSt.drainEvent = Simulator::Schedule(NanoSeconds(waitNs),
+                                                 &JakiroTrafficControl::DrainVnicRxQueue,
+                                                 this,
+                                                 dstVnic->GetVnicId());
+        }
+        return;
+    }
+
     Ptr<Packet> traceL4Copy = traceOn ? workPkt->Copy() : nullptr;
     if (innerIpModified && Node::ChecksumEnabled())
     {
@@ -1041,6 +1209,103 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
                                  JakiroParser::ETH_P_IPV4,
                                  from,
                                  to,
+                                 NetDevice::PACKET_HOST);
+}
+
+void
+JakiroTrafficControl::DrainVnicRxQueue(uint16_t vnicId)
+{
+    if (vnicId >= m_vnics.size() || vnicId >= m_vnicRxQueues.size())
+    {
+        return;
+    }
+    JakiroVnic* dstVnic = m_vnics[vnicId].get();
+    VnicRxShaperState& qSt = m_vnicRxQueues[vnicId];
+    if (qSt.fifo.empty())
+    {
+        return;
+    }
+
+    const uint64_t ceilBps = dstVnic->GetBwCeilingBps();
+    if (ceilBps == 0)
+    {
+        while (!qSt.fifo.empty())
+        {
+            const QueuedRxPacket& dropItem = qSt.fifo.front();
+            dstVnic->Stats().qosDropPkts++;
+            if (dropItem.meta.streamClass == JakiroStreamClass::ROCEV2)
+            {
+                dstVnic->Stats().rxQueueDropRocePkts++;
+            }
+            else
+            {
+                dstVnic->Stats().rxQueueDropTcpPkts++;
+            }
+            qSt.fifo.pop_front();
+        }
+        qSt.queuedBytes = 0;
+        return;
+    }
+
+    QueuedRxPacket item = std::move(qSt.fifo.front());
+    qSt.fifo.pop_front();
+    qSt.queuedBytes = (qSt.queuedBytes >= item.meta.wireBytes)
+                          ? (qSt.queuedBytes - item.meta.wireBytes)
+                          : 0ULL;
+
+    const uint64_t nowNs = Simulator::Now().GetNanoSeconds();
+    const uint64_t qDelayNs = (nowNs >= item.enqueueNs) ? (nowNs - item.enqueueNs) : 0ULL;
+    if (item.meta.streamClass == JakiroStreamClass::ROCEV2)
+    {
+        dstVnic->Stats().rxQueueRoceDeliveredPkts++;
+        dstVnic->Stats().rxQueueRoceDelaySumNs += qDelayNs;
+        dstVnic->Stats().rxQueueRoceMaxDelayNs =
+            std::max(dstVnic->Stats().rxQueueRoceMaxDelayNs, qDelayNs);
+    }
+    else if (item.meta.streamClass == JakiroStreamClass::TCP)
+    {
+        dstVnic->Stats().rxQueueTcpDeliveredPkts++;
+        dstVnic->Stats().rxQueueTcpDelaySumNs += qDelayNs;
+    }
+
+    dstVnic->RecordRxPacket(item.meta);
+    if (JakiroMicroTracer::IsEnabled())
+    {
+        const uint32_t nodeId = GetNode() ? GetNode()->GetId() : 0;
+        char qBuf[24]{};
+        std::snprintf(qBuf, sizeof(qBuf), "Q_PRIO%u", static_cast<uint32_t>(item.rxPrio));
+        JakiroMicroTracer::RecordHostStage(nowNs,
+                                           nodeId,
+                                           "RX_DELIVER",
+                                           item.meta,
+                                           item.seqOrPsn,
+                                           14u + item.workPkt->GetSize(),
+                                           item.meta.outerEcn,
+                                           item.meta.innerEcn,
+                                           qBuf,
+                                           "DELIVER_L3",
+                                           item.traceL4Copy);
+    }
+
+    const uint64_t serviceNs = std::max<uint64_t>(
+        1ULL,
+        static_cast<uint64_t>(
+            (static_cast<unsigned __int128>(item.meta.wireBytes) * 8000000000ULL + ceilBps - 1) /
+            ceilBps));
+    qSt.nextFreeNs = nowNs + serviceNs;
+    if (!qSt.fifo.empty())
+    {
+        qSt.drainEvent = Simulator::Schedule(NanoSeconds(serviceNs),
+                                             &JakiroTrafficControl::DrainVnicRxQueue,
+                                             this,
+                                             vnicId);
+    }
+
+    TrafficControlLayer::Receive(item.device,
+                                 item.workPkt,
+                                 JakiroParser::ETH_P_IPV4,
+                                 item.from,
+                                 item.to,
                                  NetDevice::PACKET_HOST);
 }
 

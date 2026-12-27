@@ -51,6 +51,18 @@ struct JakiroVnicStats
     uint64_t qosDropPkts{0};
     uint64_t txShaperDropPkts{0};
 
+    // Optional per-vNIC shared RX buffer queue counters
+    uint64_t rxQueueEnqPkts{0};
+    uint64_t rxQueueDropTcpPkts{0};
+    uint64_t rxQueueDropRocePkts{0};
+    uint64_t rxQueueEcnMarkPkts{0};
+    uint64_t rxQueuePeakBytes{0};
+    uint64_t rxQueueRoceDeliveredPkts{0};
+    uint64_t rxQueueRoceDelaySumNs{0};
+    uint64_t rxQueueRoceMaxDelayNs{0};
+    uint64_t rxQueueTcpDeliveredPkts{0};
+    uint64_t rxQueueTcpDelaySumNs{0};
+
     // M3 RCFT counters
     uint64_t rcftHits{0};
     uint64_t rcftMisses{0};
@@ -77,6 +89,15 @@ struct JakiroThroughputSample
     double tcpRxBps{0.0};
 };
 
+enum class JakiroRxQueueMode : uint8_t
+{
+    NONE = 0,
+    SHARED_TAIL_DROP = 1,
+    SHARED_ECN_FIFO = 2,
+    SHARED_DUAL_THRESH = 3,
+    DHTB_SHARED_SHAPER = 4
+};
+
 struct JakiroVnicConfig
 {
     uint16_t vnicId{0};
@@ -95,6 +116,9 @@ struct JakiroVnicConfig
     uint64_t rootBurstBytes{DhtbMeter::DEFAULT_ROOT_BURST_BYTES};
     uint64_t minLeafBurstBytes{DhtbMeter::DEFAULT_MIN_LEAF_BURST_BYTES};
     bool markEcnForTcp{false};
+    JakiroRxQueueMode rxQueueMode{JakiroRxQueueMode::NONE};
+    uint64_t rxQueueMaxBytes{524288};       // Default 512 KiB shared buffer
+    uint64_t rxQueueEcnBytes{131072};       // Default 128 KiB ECN/low threshold
 };
 
 /**
@@ -157,6 +181,11 @@ class alignas(64) JakiroVnic
     uint32_t GetRcQpQuota() const
     {
         return m_cfg.rcQpQuota;
+    }
+
+    const JakiroVnicConfig& GetConfig() const
+    {
+        return m_cfg;
     }
 
     void UpdateBandwidthAndWeights(uint64_t bwCeilingBps, double roceWeight, double tcpWeight);

@@ -172,9 +172,7 @@ python3 scripts/plot_jakiro.py
 
 ## 原版 OSCAR / PrioPlus 基线说明
 
-本仓库底层完整保留了 NASA-NJU 开源的 **OSCAR**（NSDI '26）与 **PrioPlus**（EuroSys '25）功能：
-- 基础功能演示位于 `config/demos/`（可通过 `config/demos/run-all.sh` 运行）；
-- OSCAR 论文实验脚本位于 `config/oscar-nsdi26/experiments/`，出图脚本位于 `config/oscar-nsdi26/figure-script/`。
+本仓库底层完整保留了 NASA-NJU 开源的 **OSCAR**（NSDI '26）与 **PrioPlus**（EuroSys '25）协议栈源码与基线功能（关闭 `jakiroConfig.enabled` 即可 100% 退回原版基线行为）。
 
 ## License
 

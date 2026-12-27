@@ -644,6 +644,39 @@ BuildTopology(boost::json::object& configObj)
         JsonCallIfExistsBool(jObj, "markEcnForTcp", [&defaultMarkEcnTcp](bool v) {
             defaultMarkEcnTcp = v;
         });
+        auto parseRxQueueMode = [](const std::string& s) -> JakiroRxQueueMode {
+            if (s == "SHARED_TAIL_DROP")
+            {
+                return JakiroRxQueueMode::SHARED_TAIL_DROP;
+            }
+            if (s == "SHARED_ECN_FIFO")
+            {
+                return JakiroRxQueueMode::SHARED_ECN_FIFO;
+            }
+            if (s == "SHARED_DUAL_THRESH")
+            {
+                return JakiroRxQueueMode::SHARED_DUAL_THRESH;
+            }
+            if (s == "DHTB_SHARED_SHAPER")
+            {
+                return JakiroRxQueueMode::DHTB_SHARED_SHAPER;
+            }
+            return JakiroRxQueueMode::NONE;
+        };
+        JakiroRxQueueMode defaultRxQueueMode = JakiroRxQueueMode::NONE;
+        JsonCallIfExistsString(jObj, "rxQueueMode", [&](std::string s) {
+            defaultRxQueueMode = parseRxQueueMode(s);
+        });
+        uint64_t defaultRxQueueMaxBytes = 524288;
+        if (jObj.find("rxQueueMaxBytes") != jObj.end())
+        {
+            defaultRxQueueMaxBytes = ConvertToUint(jObj.find("rxQueueMaxBytes")->value());
+        }
+        uint64_t defaultRxQueueEcnBytes = 131072;
+        if (jObj.find("rxQueueEcnBytes") != jObj.end())
+        {
+            defaultRxQueueEcnBytes = ConvertToUint(jObj.find("rxQueueEcnBytes")->value());
+        }
 
         uint32_t defaultRcftCap = RcftTable::DEFAULT_CAPACITY;
         if (jObj.find("rcftCapacity") != jObj.end())
@@ -927,6 +960,20 @@ BuildTopology(boost::json::object& configObj)
                 JsonCallIfExistsBool(vObj, "markEcnForTcp", [&vCfg](bool v) {
                     vCfg.markEcnForTcp = v;
                 });
+                vCfg.rxQueueMode = defaultRxQueueMode;
+                vCfg.rxQueueMaxBytes = defaultRxQueueMaxBytes;
+                vCfg.rxQueueEcnBytes = defaultRxQueueEcnBytes;
+                JsonCallIfExistsString(vObj, "rxQueueMode", [&](std::string s) {
+                    vCfg.rxQueueMode = parseRxQueueMode(s);
+                });
+                if (vObj.find("rxQueueMaxBytes") != vObj.end())
+                {
+                    vCfg.rxQueueMaxBytes = ConvertToUint(vObj.find("rxQueueMaxBytes")->value());
+                }
+                if (vObj.find("rxQueueEcnBytes") != vObj.end())
+                {
+                    vCfg.rxQueueEcnBytes = ConvertToUint(vObj.find("rxQueueEcnBytes")->value());
+                }
                 if (vObj.find("vni") != vObj.end())
                 {
                     vCfg.vni = static_cast<uint32_t>(ConvertToUint(vObj.find("vni")->value()));
@@ -996,6 +1043,9 @@ BuildTopology(boost::json::object& configObj)
                 vCfg.rootBurstBytes = defaultRootBurst;
                 vCfg.minLeafBurstBytes = defaultMinLeafBurst;
                 vCfg.markEcnForTcp = defaultMarkEcnTcp;
+                vCfg.rxQueueMode = defaultRxQueueMode;
+                vCfg.rxQueueMaxBytes = defaultRxQueueMaxBytes;
+                vCfg.rxQueueEcnBytes = defaultRxQueueEcnBytes;
                 vCfg.rcftCapacity = defaultRcftCap;
                 vCfg.rcftAgingTimeoutNs = defaultRcftAgingNs;
                 vCfg.vip = hostPip;
