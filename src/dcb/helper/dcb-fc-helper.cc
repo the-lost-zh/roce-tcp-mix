@@ -362,6 +362,20 @@ DcbFcHelper::Install(Ptr<Node> node)
         }
     }
 
+    // Optional exact shared-pool budget. Derive reserves independently for
+    // each switch, even when one helper installs a heterogeneous topology.
+    if (dcbTc && m_sharedPoolBytes)
+    {
+        uint64_t total = m_sharedPoolBytes;
+        for (uint32_t port = 1; port < devN; ++port)
+        {
+            const auto& info = dcbTc->GetPorts().at(port);
+            for (uint32_t q = 0; q < info.GetFCMmuQueueSize(); ++q)
+                total += info.GetFCMmuQueue(q)->GetExclusiveBufferSize();
+        }
+        NS_ABORT_MSG_IF(total > UINT32_MAX, "MMU size exceeds 32-bit simulator limit");
+        m_bufferSize = QueueSize(QueueSizeUnit::BYTES, static_cast<uint32_t>(total));
+    }
     // Set the buffer size of the whole node
     if (dcbTc != nullptr)
         dcbTc->SetAttribute("BufferSize", UintegerValue(m_bufferSize.GetValue()));

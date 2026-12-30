@@ -89,15 +89,17 @@ def parse_mtu(mtu_arg) -> int:
 
 def compute_switch_buffer_bytes(num_ports: int, rate_bps: int, link_delay_us: float,
                                 num_lossless_q: int, target_shared_bytes: int,
-                                reserve_bytes: int = 65536, num_q_per_port: int = 8) -> int:
+                                reserve_bytes: int = 65536, num_q_per_port: int = 8, rx_rate_bps=None) -> int:
     """
     Match DcbFcHelper's shared buffer formula so Mode 1 & Mode 2 get identical shared pool sizes
     without triggering ExclusiveBuffer > BufferSize assertions.
     """
-    headroom = int(3.0 * rate_bps * (link_delay_us * 1e-6) / 8.0)
+    def headroom(rate):
+        return int(3.0 * rate * (link_delay_us * 1e-6) / 8.0)
+    total_headroom = (num_ports - 1) * headroom(rate_bps) + headroom(rx_rate_bps or rate_bps)
     # Net exclusive buffer subtracted by GetSharedSize() after DcbFcHelper's compensation:
     # num_ports * (num_q_per_port * reserve_bytes + num_lossless_q * headroom)
-    net_exclusive = num_ports * (num_q_per_port * reserve_bytes + num_lossless_q * headroom)
+    net_exclusive = num_ports * num_q_per_port * reserve_bytes + num_lossless_q * total_headroom
     return int(net_exclusive + target_shared_bytes)
 
 
@@ -126,6 +128,7 @@ def build_config(
     shared_pool_mb: float = None,
     root_burst_bytes: int = None,
     leaf_burst_bytes: int = None,
+    matched_ecn: bool = False,
     result_file: str = None,
 ) -> dict:
     rate_bps = parse_rate_bps(rate)
@@ -182,6 +185,8 @@ def build_config(
 
     # Topology selection
     if workload == "incast":
+        if rx_link_bps != rate_bps:
+            raise ValueError("star17 uses one link class; incast requires same RX rate")
         topo_file = "config/topo/star17.txt"
         num_sw_ports = 17
         rx_node = 16
@@ -206,7 +211,7 @@ def build_config(
     resume_offset = 49152
     sw_buffer_bytes = compute_switch_buffer_bytes(
         num_ports=num_sw_ports,
-        rate_bps=max(rate_bps, rx_link_bps),
+        rate_bps=rate_bps, rx_rate_bps=rx_link_bps,
         link_delay_us=link_delay_us,
         num_lossless_q=num_lossless,
         target_shared_bytes=int(shared_pool_mb * 1024 * 1024),
@@ -214,7 +219,7 @@ def build_config(
     )
     ecn_kmin = int(400 * 1024 * min(scale, 4.0))  # 400KiB @ 100G -> 1.6MiB @ 800G
     ecn_kmax = int(ecn_kmin * 3)
-    if not is_mode1:
+    if not is_mode1 or matched_ecn:
         # In Mode 2 shared lossy queue, keep ECN threshold below shared drop threshold
         ecn_kmin = max(256 * 1024, int(shared_pool_mb * 1024 * 1024) >> (dt_shift + 2))
         ecn_kmax = ecn_kmin * 3
@@ -378,8 +383,8 @@ def build_config(
 
         if workload == "steady":
             n_roce, n_tcp = [int(x) for x in ratio.split(":")]
-            # Size per flow large enough to saturate the full window without finishing early
-            est_total_bytes = int(vm_bw_bps * (duration_ms / 1000.0) / 8.0 * 1.6)
+            # Size offered traffic by link rate, independent of the RX cap.
+            est_total_bytes = int(rate_bps * (duration_ms / 1000.0) / 8.0 * 1.6)
             roce_flow_bytes = max(4_000_000, min(2_000_000_000, est_total_bytes // max(1, min(n_roce, 20))))
             tcp_flow_bytes = max(4_000_000, min(2_000_000_000, est_total_bytes // max(1, min(n_tcp, 20))))
             apps.append({
@@ -477,7 +482,7 @@ def build_config(
             })
             # Add 4 persistent long TCP + 4 persistent long RoCE flows to keep the shared link contended
             # while short/medium CDF flows traverse the same queue!
-            bg_bytes = max(8_000_000, int(vm_bw_bps * (duration_ms / 1000.0) / 8.0 * 0.35))
+            bg_bytes = max(8_000_000, int(rate_bps * (duration_ms / 1000.0) / 8.0 * 0.35))
             apps.append({
                 "appType": "ns3::DcbTrafficGenApplication",
                 "nodes": "[0]",
@@ -603,6 +608,7 @@ def build_config(
                 {
                     "nodes": "switch",
                     "bufferSize": f"{sw_buffer_bytes}B",
+                    "sharedPoolBytes": int(shared_pool_mb * 1024 * 1024),
                     "bufferPerPort": "0B",
                     "numQueuePerPort": 8,
                     "numLosslessQueue": num_lossless,
@@ -651,18 +657,26 @@ def quantile(vals, q):
 
 
 def extract_metrics(name: str, meta: dict, doc: dict):
-    ov = doc.get("overallStatistics", {})
-    js = doc.get("jakiroStatistics", {})
-    vnics = js.get("vnics", [])
+    expected_config = build_config(result_file=doc["config"]["outputFile"]["resultFile"], **meta)
+    if doc["config"] != expected_config:
+        raise ValueError(f"{name}: result configuration differs from requested case")
+    ov = doc["overallStatistics"]
+    js = doc["jakiroStatistics"]
+    vnics = js["vnics"]
     cfg_vnics = {vc["name"]: parse_rate_bps(vc.get("bw", "0bps")) / 1e9
                  for vc in doc.get("config", {}).get("jakiroConfig", {}).get("vnics", [])}
-    rx_vnic = max(vnics, key=lambda v: v.get("roceRxPkts", 0) + v.get("tcpRxPkts", 0)) if vnics else None
+    receiver = expected_config["jakiroConfig"]["vnics"][-1]["name"]
+    rx_vnic = next((v for v in vnics if v["name"] == receiver), None)
+    if not rx_vnic or not rx_vnic["throughputSeries"] or not ov["flowCount"]:
+        raise ValueError(f"{name}: missing receiver samples or flows")
 
     ts_rows = []
     roce_rates, tcp_rates, tot_rates, overshoots = [], [], [], []
     bw_ceil_gbps = cfg_vnics.get(rx_vnic["name"], parse_rate_bps(meta.get("vm_bw") or meta.get("rate", "0bps")) / 1e9) if rx_vnic else 0.0
     t0_ns = 100_000_000
-    duration_us = meta.get("duration_ms", 10.0) * 1000.0
+    duration_us = (meta.get("duration_ms") or
+                   (float(expected_config["applicationConfig"][0]["stopTime"].rstrip("s")) - 0.1)
+                   * 1000) * 1000.0
     steady_lo_us = duration_us * 0.25
     steady_hi_us = duration_us * 0.98
 
@@ -703,10 +717,12 @@ def extract_metrics(name: str, meta: dict, doc: dict):
                     tot_rates.append(tot_g)
 
     # FCT buckets per protocol
-    flows = doc.get("flowStatistics", [])
+    flows = doc["flowStatistics"]
+    if len(flows) != ov["flowCount"] or not tot_rates and not ts_rows:
+        raise ValueError(f"{name}: incomplete flow or sample data")
     fct_rows = []
-    short_p99_all = 0.0
-    all_avg_fct = 0.0
+    short_p99_all = None
+    all_avg_fct = None
     for proto in ["RoCEv2", "TCP", "ALL"]:
         p_flows = flows if proto == "ALL" else [f for f in flows if f.get("protocolGroup") == proto]
         for b_name, lo_b, hi_b in FCT_BUCKETS + [("ALL", 0, 1 << 62)]:
@@ -722,15 +738,15 @@ def extract_metrics(name: str, meta: dict, doc: dict):
                 "size_bucket": b_name,
                 "flow_count": len(b_flows),
                 "completed_count": len(done),
-                "avg_fct_us": round(avg_u, 3),
-                "p50_fct_us": round(p50_u, 3),
-                "p99_fct_us": round(p99_u, 3),
-                "p999_fct_us": round(p999_u, 3),
+                "avg_fct_us": round(avg_u, 3) if done else None,
+                "p50_fct_us": round(p50_u, 3) if done else None,
+                "p99_fct_us": round(p99_u, 3) if done else None,
+                "p999_fct_us": round(p999_u, 3) if done else None,
             })
             if proto == "ALL" and b_name == "<10KB":
-                short_p99_all = p99_u
+                short_p99_all = p99_u if done else None
             if proto == "ALL" and b_name == "ALL":
-                all_avg_fct = avg_u
+                all_avg_fct = avg_u if done else None
 
     # Fallback if steady window had no samples (e.g. very short incast)
     if not tot_rates and rx_vnic:
@@ -743,8 +759,27 @@ def extract_metrics(name: str, meta: dict, doc: dict):
     peak_rx = max((r["total_rx_gbps"] for r in ts_rows if rx_vnic and r["vm"] == rx_vnic["name"]), default=0.0)
     max_over = max(overshoots, default=0.0)
     sum_js = js.get("summary", {})
+    pools = ov["switchSharedPoolsBytes"]
+    default_mb = max(4, (2 if meta.get("workload") == "incast" else 1) *
+                     max(1,parse_rate_bps(meta.get("rate", "800Gbps"))/1e11))
+    budget = int((meta.get("shared_pool_mb") or default_mb)*1024*1024)
+    if pools != [budget]:
+        raise ValueError(f"{name}: switch shared pool {pools}, expected {budget}")
+    if meta.get("workload") == "incast":
+        senders = [a["applicationConfig"] for a in doc["config"]["applicationConfig"]
+                   if a["applicationConfig"]["SendEnabled"]]
+        expected = sum(a["ConcurrentFlows"] for a in senders)
+        offered = sum(a["ConcurrentFlows"] * a["TrafficSizeBytes"] for a in senders)
+        if not expected or len(flows) != expected or ov["offeredPayloadBytes"] != offered:
+            raise ValueError(f"{name}: missing incast senders or wrong offered bytes")
+        if any(not fl["completed"] or
+                            fl["totalSizeBytes"] != fl["acknowledgedPayloadBytes"] for fl in flows):
+            raise ValueError(f"{name}: incast did not finish or bytes lost")
+        if not (ov["offeredPayloadBytes"] == ov["firstSentPayloadBytes"] == ov["acknowledgedPayloadBytes"]):
+            raise ValueError(f"{name}: incast byte conservation failed")
     summary_row = {
         "scenario": name,
+        "shared_pool_bytes": pools[0],
         "rate": meta.get("rate", ""),
         "vm_bw": meta.get("vm_bw") or meta.get("rate", ""),
         "rx_link_rate": meta.get("rx_link_rate", "same"),
@@ -761,21 +796,21 @@ def extract_metrics(name: str, meta: dict, doc: dict):
         "peak_rx_gbps": round(peak_rx, 2),
         "max_overshoot_gbps": round(max_over, 2),
         "max_overshoot_pct": round((max_over / bw_ceil_gbps * 100.0) if bw_ceil_gbps > 0 else 0.0, 2),
-        "switch_max_q_bytes": ov.get("maxSwitchQueueBytes", 0),
-        "pfc_pause_count": ov.get("totalPfcPauseCount", 0),
-        "pfc_pause_duration_us": round(ov.get("totalPfcPauseDurationNs", 0) / 1000.0, 2),
-        "switch_drop_pkts": ov.get("totalSwitchDropPkts", 0),
-        "switch_drop_bytes": ov.get("totalSwitchDropBytes", 0),
+        "switch_max_q_bytes": ov["maxSwitchQueueBytes"],
+        "pfc_pause_count": ov["totalPfcPauseCount"],
+        "pfc_pause_duration_us": round(ov["totalPfcPauseDurationNs"] / 1000.0, 2),
+        "switch_drop_pkts": ov["totalSwitchDropPkts"],
+        "switch_drop_bytes": ov["totalSwitchDropBytes"],
         "qos_drop_pkts": rx_vnic.get("qosDropPkts", 0) if rx_vnic else sum_js.get("qosDropPkts", 0),
         "qos_ecn_marks": rx_vnic.get("qosEcnMarkPkts", 0) if rx_vnic else sum_js.get("qosEcnMarkPkts", 0),
-        "retx_pkts": ov.get("retransmittedPayloadPackets", 0),
-        "retx_bytes": ov.get("retransmittedPayloadBytes", 0),
-        "first_sent_bytes": ov.get("firstSentPayloadBytes", 0),
-        "acked_bytes": ov.get("acknowledgedPayloadBytes", 0),
-        "completed_flows": ov.get("completedFlowCount", 0),
-        "total_flows": ov.get("flowCount", 0),
-        "short_lt10k_p99_us": round(short_p99_all, 2),
-        "all_avg_fct_us": round(all_avg_fct, 2),
+        "retx_pkts": ov["retransmittedPayloadPackets"],
+        "retx_bytes": ov["retransmittedPayloadBytes"],
+        "first_sent_bytes": ov["firstSentPayloadBytes"],
+        "acked_bytes": ov["acknowledgedPayloadBytes"],
+        "completed_flows": ov["completedFlowCount"],
+        "total_flows": ov["flowCount"],
+        "short_lt10k_p99_us": round(short_p99_all, 2) if short_p99_all is not None else None,
+        "all_avg_fct_us": round(all_avg_fct, 2) if all_avg_fct is not None else None,
     }
     return summary_row, ts_rows, fct_rows
 
@@ -813,7 +848,7 @@ def run_scenario(spec: dict, out_dir: Path):
 
 
 def stage0_800g_specs():
-    return [
+    cases = [
         # 1. VPC oversubscribed-NIC (rxLink=1600G, vm_bw=800G): exposes 800G DCQCN slow-convergence VM overshoot
         dict(name="800g_m1_cubic_steady_10_100", rate="800Gbps", vm_bw="800Gbps", rx_link_rate="2x",
              mtu=4096, queue_mode="mode1", tcp_cc="cubic", tcp_ecn="off", workload="steady",
@@ -872,6 +907,27 @@ def stage0_800g_specs():
              mtu=4096, queue_mode="mode1", tcp_cc="cubic", tcp_ecn="off", workload="steady",
              ratio="1:1000", weights="0.6:0.4", sample_interval="50us", duration_ms=6.0),
     ]
+    # Keep burst capacities constant when varying the cap. Vary only the ECN
+    # thresholds in the matched controls, without changing switch algorithms.
+    for spec in list(cases):
+        name = spec["name"]
+        if name in ("800g_m1_cubic_congested_10_100","800g_m2_cubic_congested_10_100",
+                    "800g_m2_bbr_congested_10_100","800g_m2_cubic_mixed_websearch"):
+            cases.append(dict(spec, name=name+"_eta098", vm_bw="784Gbps",
+                              root_burst_bytes=401408, leaf_burst_bytes=100352))
+        if name in ("800g_m1_cubic_mixed_websearch","800g_m1_cubic_congested_10_100"):
+            cases.append(dict(spec, name=name+"_matched", matched_ecn=True))
+    # Paired runs must differ only in the RX cap and output path.
+    original = {sp["name"]: sp for sp in cases}
+    for sp in cases:
+        if sp["name"].endswith("_eta098"):
+            baseline = build_config(**original[sp["name"][:-len("_eta098")]])
+            control = build_config(**sp)
+            control["outputFile"] = baseline["outputFile"]
+            control["jakiroConfig"]["vnics"][2]["bw"] = baseline["jakiroConfig"]["vnics"][2]["bw"]
+            if control != baseline:
+                raise ValueError(f"{sp['name']}: unexpected difference besides receiver rate")
+    return cases
 
 
 def generate_plots(out_dir: Path, summary_rows: list, ts_rows: list, fct_rows: list):
@@ -886,11 +942,11 @@ def generate_plots(out_dir: Path, summary_rows: list, ts_rows: list, fct_rows: l
     plot_dir = out_dir / "plots"
     plot_dir.mkdir(parents=True, exist_ok=True)
 
-    # Plot 1: 800G Steady Mode 1 (Cubic vs BBR) & Mode 2 (Cubic vs BBR) 50us time series
+    # Plot 1: VPC link vs matched congested Mode 1 / Mode 2, 50 us samples
     panel_names = [
         ("800g_m1_cubic_steady_10_100", "800G Mode 1 (VPC 2x NIC) - Cubic"),
         ("800g_m1_bbr_steady_10_100", "800G Mode 1 (VPC 2x NIC) - BBR"),
-        ("800g_m1_cubic_congested_10_100", "800G Mode 1 (Congested Port + PFC) - Cubic"),
+        ("800g_m1_cubic_congested_10_100_matched", "800G Mode 1 (Congested Port + PFC) - Cubic"),
         ("800g_m2_cubic_congested_10_100", "800G Mode 2 (Shared Lossy Queue) - Cubic"),
     ]
     avail = [p for p in panel_names if any(r["scenario"] == p[0] for r in ts_rows)]
@@ -921,15 +977,15 @@ def generate_plots(out_dir: Path, summary_rows: list, ts_rows: list, fct_rows: l
         plt.close(fig)
 
     # Plot 2: Mixed WebSearch FCT buckets (Mode 1 vs Mode 2) & Incast Mode 1 vs Mode 2 drops/retx/PFC
-    m1_mix = [r for r in fct_rows if r["scenario"] == "800g_m1_cubic_mixed_websearch" and r["protocol"] == "RoCEv2" and r["size_bucket"] != "ALL"]
+    m1_mix = [r for r in fct_rows if r["scenario"] == "800g_m1_cubic_mixed_websearch_matched" and r["protocol"] == "RoCEv2" and r["size_bucket"] != "ALL"]
     m2_mix = [r for r in fct_rows if r["scenario"] == "800g_m2_cubic_mixed_websearch" and r["protocol"] == "RoCEv2" and r["size_bucket"] != "ALL"]
     if m1_mix and m2_mix:
         fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(12.5, 4.6), dpi=150)
         labels = [r["size_bucket"] for r in m1_mix]
         x = list(range(len(labels)))
         w = 0.36
-        ax0.bar([i - w / 2 for i in x], [r["p99_fct_us"] for r in m1_mix], width=w, color="#1a73e8", label="Mode 1 (PFC Lossless)")
-        ax0.bar([i + w / 2 for i in x], [r["p99_fct_us"] for r in m2_mix], width=w, color="#d93025", label="Mode 2 (Shared Lossy)")
+        ax0.bar([i - w / 2 for i in x], [r["p99_fct_us"] if r["completed_count"] else float("nan") for r in m1_mix], width=w, color="#1a73e8", label="Mode 1 (PFC Lossless)")
+        ax0.bar([i + w / 2 for i in x], [r["p99_fct_us"] if r["completed_count"] else float("nan") for r in m2_mix], width=w, color="#d93025", label="Mode 2 (Shared Lossy)")
         ax0.set_xticks(x)
         ax0.set_xticklabels(labels)
         ax0.set_ylabel("RoCEv2 P99 FCT (us)")
@@ -940,11 +996,12 @@ def generate_plots(out_dir: Path, summary_rows: list, ts_rows: list, fct_rows: l
 
         # Right panel: Switch Drops & Retx across Mode 1 vs Mode 2 (Congested, Mixed, Incast)
         pairs = [
-            ("Steady\n10:100", "800g_m1_cubic_congested_10_100", "800g_m2_cubic_congested_10_100"),
-            ("Mixed\nWebSearch", "800g_m1_cubic_mixed_websearch", "800g_m2_cubic_mixed_websearch"),
+            ("Steady\n10:100", "800g_m1_cubic_congested_10_100_matched", "800g_m2_cubic_congested_10_100"),
+            ("Mixed\nWebSearch", "800g_m1_cubic_mixed_websearch_matched", "800g_m2_cubic_mixed_websearch"),
             ("Incast\n16-to-1", "800g_m1_incast_16to1", "800g_m2_incast_16to1"),
         ]
         by_name = {r["scenario"]: r for r in summary_rows}
+        pairs = [pair for pair in pairs if pair[1] in by_name and pair[2] in by_name]
         px = list(range(len(pairs)))
         m1_retx = [by_name.get(p[1], {}).get("retx_pkts", 0) + 1 for p in pairs]
         m2_retx = [by_name.get(p[2], {}).get("retx_pkts", 0) + 1 for p in pairs]
@@ -974,7 +1031,7 @@ def print_summary_table(summary_rows: list):
         po = f"{r['peak_rx_gbps']:5.0f}/{r['max_overshoot_pct']:4.1f}%"
         qm = f"{r['switch_max_q_bytes']/1024.0:6.0f}KB"
         pf = f"{r['pfc_pause_count']:4d}/{r['pfc_pause_duration_us']:7.1f}"
-        f99 = f"{r['short_lt10k_p99_us']:7.1f}us" if r["short_lt10k_p99_us"] > 0 else "      -"
+        f99 = f"{r['short_lt10k_p99_us']:7.1f}us" if r["short_lt10k_p99_us"] is not None else "      -"
         print(
             f"{r['scenario']:32s} | {rt:>13s} | {po:>12s} | "
             f"{qm:>8s} | {pf:>14s} | {r['switch_drop_pkts']:7d} | {r['qos_drop_pkts']:7d} | "
@@ -985,10 +1042,9 @@ def print_summary_table(summary_rows: list):
 
 def run_regression_100g(out_dir: Path):
     print("[stage0_eval] Running 21-check Jakiro boundary & regression test suite...")
-    subprocess.run([sys.executable, str(ROOT / "scripts/test_jakiro_regressions.py")], cwd=str(ROOT), check=True)
-    # Clean any temporary regression folder created under /tmp by test_jakiro_regressions.py
-    for p in Path("/tmp").glob("jakiro-regressions-*"):
-        subprocess.run(["rm", "-rf", str(p)], check=False)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run([sys.executable, str(ROOT / "scripts/test_jakiro_regressions.py"),
+                    "--output-parent", str(out_dir.resolve())], cwd=str(ROOT), check=True)
 
     print("\n[stage0_eval] Running 100Gbps Fig. 4c (DHTB vs STB) & Fig. 4d (Inter-Jakiro) reference configs...")
     reg_dir = out_dir / "regression-100g"
@@ -1079,7 +1135,7 @@ def main():
     p_suite.add_argument("--which", choices=["regression-100g", "stage0-800g", "all"], default="all")
     p_suite.add_argument("--jobs", "-j", type=int, default=6)
     p_suite.add_argument("--analyze-only", action="store_true", help="Re-extract CSVs & plots from existing raw JSONs")
-    p_suite.add_argument("--only", nargs="*", default=None, help="Run only matching scenario names (reusing existing raw JSONs for others)")
+    p_suite.add_argument("--only", nargs="*", default=None, help="Run and aggregate only named scenarios")
     p_suite.add_argument("--out-dir", type=Path, default=ROOT / "output/stage0-baseline")
 
     args = parser.parse_args()
@@ -1111,6 +1167,12 @@ def main():
             run_regression_100g(args.out_dir)
         if args.which in ("stage0-800g", "all"):
             specs = stage0_800g_specs()
+            if args.only:
+                unknown = set(args.only) - {sp["name"] for sp in specs}
+                if unknown:
+                    raise SystemExit(f"Unknown Stage 0 cases: {sorted(unknown)}")
+                specs = [s for s in specs if s["name"] in args.only]
+                args.out_dir = args.out_dir / "filtered"
             summary_rows, ts_rows, fct_rows = [], [], []
             if args.analyze_only:
                 results = {}
@@ -1122,12 +1184,6 @@ def main():
                 only_set = set(args.only) if args.only else None
                 to_run = [sp for sp in specs if (only_set is None or sp["name"] in only_set)]
                 results = {}
-                for sp in specs:
-                    if only_set is not None and sp["name"] not in only_set:
-                        raw_path = args.out_dir / "raw" / f"{sp['name']}.json"
-                        if raw_path.exists():
-                            doc = json.loads(raw_path.read_text(encoding="utf-8"))
-                            results[sp["name"]] = extract_metrics(sp["name"], sp, doc)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
                     futs = {ex.submit(run_scenario, sp, args.out_dir): sp["name"] for sp in to_run}
                     for fut in concurrent.futures.as_completed(futs):

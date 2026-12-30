@@ -80,6 +80,7 @@ class DcbFcHelper
     void SetInnerQueueDiscAttributes(std::vector<ConfigEntry_t>&& iqdAttributes);
     
     void SetBufferSize(QueueSize bufferSize);
+    void SetSharedPoolBytes(uint32_t bytes) { m_sharedPoolBytes = bytes; }
     void SetBufferPerPort(QueueSize bufferPerPort);
     void SetNumQueuePerPort(uint32_t numQueuePerPort);
     void SetBufferBandwidthRatio(double bufferBandwidthRatio);
@@ -97,6 +98,7 @@ class DcbFcHelper
     ObjectFactory m_oqdFactory;
     ObjectFactory m_iqdFactory;
 
+    uint32_t m_sharedPoolBytes{0};
     QueueSize m_bufferSize; // The buffer size of the whole node
     QueueSize m_bufferPerPort;
     double m_bufferBandwidthRatio; // The ratio is in MB / Tbps

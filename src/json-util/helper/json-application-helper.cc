@@ -56,6 +56,7 @@ static std::map<std::string, DcbTrafficGenApplication::ProtocolGroup> protocolGr
     {"RAW_UDP", DcbTrafficGenApplication::ProtocolGroup::RAW_UDP},
     {"TCP", DcbTrafficGenApplication::ProtocolGroup::TCP},
     {"RoCEv2", DcbTrafficGenApplication::ProtocolGroup::RoCEv2},
+    {"UET", DcbTrafficGenApplication::ProtocolGroup::UET},
 };
 
 ApplicationContainer

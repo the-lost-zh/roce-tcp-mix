@@ -27,6 +27,7 @@
 #include "ns3/ethernet-header.h"
 #include "ns3/global-value.h"
 #include "ns3/jakiro-micro-tracer.h"
+#include "ns3/uet-header.h"
 #include "ns3/simulator.h"
 #include "ns3/string.h"
 
@@ -118,12 +119,21 @@ FifoQueueDiscEcn::DoDequeue()
     Ptr<Ipv4QueueDiscItem> ipv4Item = DynamicCast<Ipv4QueueDiscItem>(item);
     bool ecnMarked = false;
     const bool aboveThreshold = ipv4Item && CheckShouldMarkECN(ipv4Item);
-    if (aboveThreshold && ipv4Item->GetHeader().GetEcn() != Ipv4Header::ECN_CE && ipv4Item->Mark())
+    UetSwitchMetaTag data;
+    const bool suppress = aboveThreshold && ipv4Item->GetPacket()->PeekPacketTag(data) &&
+                          data.suppressEcn;
+    if (aboveThreshold && !suppress && ipv4Item->GetHeader().GetEcn() != Ipv4Header::ECN_CE &&
+        ipv4Item->Mark())
     {
         NS_LOG_DEBUG("Switch " << Simulator::GetContext()
                                << " FifoQueueDiscEcn marks ECN on packet");
         m_stats->RecordEcn(ipv4Item);
         ecnMarked = true;
+        // Record read-only diagnostic tag so PCM LB telemetry distinguishes core vs last-hop vs DHTB ECN
+        UetEcnDiagTag ecnDiag;
+        ipv4Item->GetPacket()->PeekPacketTag(ecnDiag);
+        ecnDiag.SetMarkedThisHop(true);
+        ipv4Item->GetPacket()->ReplacePacketTag(ecnDiag);
     }
     if (JakiroMicroTracer::IsEnabled() && ipv4Item && m_ecnKMax < UINT32_MAX)
     {

@@ -79,7 +79,8 @@ class DcbBaseApplication : public Application
     {
         RAW_UDP,
         TCP,
-        RoCEv2
+        RoCEv2,
+        UET
     };
 
     /**

@@ -18,6 +18,7 @@
 #include "ns3/simulator.h"
 #include "ns3/socket.h"
 #include "ns3/udp-header.h"
+#include "ns3/uet-header.h"
 #include "ns3/vxlan-header.h"
 
 namespace ns3
@@ -264,7 +265,7 @@ JakiroTrafficControl::NotifyRoceTxDrop(Ptr<NetDevice> device,
                                        const JakiroPktMeta& meta,
                                        const Ipv4Header& innerIp)
 {
-    if (meta.streamClass != JakiroStreamClass::ROCEV2 || !device)
+    if (meta.isUet || meta.streamClass != JakiroStreamClass::ROCEV2 || !device)
     {
         return;
     }
@@ -446,7 +447,7 @@ JakiroTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
     const bool traceOn = JakiroMicroTracer::IsEnabled();
     const uint32_t nodeId = (traceOn && GetNode()) ? GetNode()->GetId() : 0u;
     const uint32_t seqOrPsn = traceOn ? JakiroMicroTracer::ExtractSeqOrPsn(meta, l4Pkt, 0) : 0u;
-    const uint8_t txPrio = traceOn ? RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) : 0u;
+    const uint8_t txPrio = traceOn ? (RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) & (meta.isUet ? 7u : 63u)) : 0u;
 
     // M4 TX Pipeline Stage (1): Security Group / ① NFT (or FlatMegaflow) lookup
     if (m_flags.enableM4SgNft)
@@ -806,7 +807,7 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
     const bool traceOn = JakiroMicroTracer::IsEnabled();
     const uint32_t nodeId = (traceOn && GetNode()) ? GetNode()->GetId() : 0u;
     const uint32_t seqOrPsn = traceOn ? JakiroMicroTracer::ExtractSeqOrPsn(meta, workPkt, 0) : 0u;
-    const uint8_t rxPrio = traceOn ? RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) : 0u;
+    const uint8_t rxPrio = traceOn ? (RoCEv2Socket::IpTos2Priority(innerIp.GetTos()) & (meta.isUet ? 7u : 63u)) : 0u;
 
     if (traceOn && meta.isVxlan)
     {
@@ -908,6 +909,13 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
     // Step (4') ECN inherit on RX prior to reaching DHTB
     if (meta.isVxlan)
     {
+        // Copy all six Trim DSCP bits. Handle ECN separately under RFC 6040.
+        if (meta.outerTrimmed)
+        {
+            const uint8_t innerEcnBits = innerIp.GetTos() & 0x03u;
+            innerIp.SetTos(static_cast<uint8_t>((meta.outerDscp << 2) | innerEcnBits));
+            innerIpModified = true;
+        }
         bool rfc6040Drop = false;
         const bool ecnChanged = JakiroParser::InheritEcnToInner(meta.outerEcn, innerIp, rfc6040Drop);
         if (rfc6040Drop)
@@ -972,7 +980,7 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
         DhtbDecision qosDec = dstVnic->MeterRxPacket(meta,
                                                      nowNs,
                                                      traceOn ? &leafColor : nullptr,
-                                                     traceOn ? &rootColor : nullptr);
+                                                     traceOn ? &rootColor : nullptr, m_flags.markUetEcn);
         if (qosDec == DhtbDecision::DROP)
         {
             if (traceOn)
@@ -996,11 +1004,19 @@ JakiroTrafficControl::Receive(Ptr<NetDevice> device,
             }
             return;
         }
-        if (qosDec == DhtbDecision::MARK_ECN)
+        if (qosDec == DhtbDecision::MARK_ECN && (!meta.isUet || m_flags.markUetEcn))
         {
             innerIp.SetEcn(Ipv4Header::ECN_CE);
             innerIpModified = true;
             meta.innerEcn = static_cast<uint8_t>(Ipv4Header::ECN_CE);
+            if (meta.isUet)
+            {
+                // Read-only ground-truth diagnostic tag (never read by UET CC/LB decisions)
+                UetEcnDiagTag ecnDiag;
+                workPkt->PeekPacketTag(ecnDiag);
+                ecnDiag.SetMarkedByLocalDhtbEcn(true);
+                workPkt->ReplacePacketTag(ecnDiag);
+            }
         }
         if (traceOn)
         {

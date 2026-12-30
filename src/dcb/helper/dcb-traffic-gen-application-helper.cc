@@ -26,6 +26,7 @@
 #include "ns3/nstime.h"
 #include "ns3/real-time-application.h"
 #include "ns3/rocev2-l4-protocol.h"
+#include "ns3/uet-l4-protocol.h"
 
 #include <fstream>
 
@@ -184,6 +185,10 @@ DcbTrafficGenApplicationHelper::InstallPriv(Ptr<Node> node)
     case DcbTrafficGenApplication::ProtocolGroup::RoCEv2:
         // must be called after node->AddApplication () becasue it needs to know the node
         app->SetInnerUdpProtocol(RoCEv2L4Protocol::GetTypeId());
+        break;
+    case DcbTrafficGenApplication::ProtocolGroup::UET:
+        app->SetInnerUdpProtocol(UetL4Protocol::GetTypeId());
+        break;
     };
     return app;
 }

@@ -187,6 +187,18 @@ UdpBasedL4Protocol::Send(Ptr<Packet> packet,
 }
 
 void
+UdpBasedL4Protocol::SendWithUdpSrcPort(Ptr<Packet> packet,
+                                       Ipv4Address saddr,
+                                       Ipv4Address daddr,
+                                       uint16_t udpSport,
+                                       uint16_t udpDport,
+                                       Ptr<Ipv4Route> route)
+{
+    NS_LOG_FUNCTION(this << packet << saddr << daddr << udpSport << udpDport << route);
+    m_udp->Send(packet, saddr, daddr, udpSport, udpDport, route);
+}
+
+void
 UdpBasedL4Protocol::DeAllocate(InnerEndPoint* endPoint)
 {
     m_innerEndPoints->DeAllocate(endPoint);

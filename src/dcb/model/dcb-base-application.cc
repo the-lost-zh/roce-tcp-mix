@@ -23,6 +23,8 @@
 #include "rocev2-l4-protocol.h"
 #include "rocev2-socket.h"
 #include "udp-based-socket.h"
+#include "uet-l4-protocol.h"
+#include "uet-socket.h"
 
 #include "ns3/boolean.h"
 #include "ns3/double.h"
@@ -207,9 +209,9 @@ void
 DcbBaseApplication::SetInnerUdpProtocol(TypeId innerTid)
 {
     NS_LOG_FUNCTION(this << innerTid);
-    if (m_protoGroup != ProtocolGroup::RoCEv2)
+    if (m_protoGroup != ProtocolGroup::RoCEv2 && m_protoGroup != ProtocolGroup::UET)
     {
-        NS_FATAL_ERROR("Inner UDP protocol should be used together with RoCEv2 protocol group.");
+        NS_FATAL_ERROR("Inner UDP protocol should be used together with RoCEv2 or UET protocol group.");
     }
     m_socketTid = UdpBasedSocketFactory::GetTypeId();
     Ptr<Node> node = GetNode();
@@ -217,6 +219,12 @@ DcbBaseApplication::SetInnerUdpProtocol(TypeId innerTid)
     if (socketFactory)
     {
         m_headerSize = socketFactory->AddUdpBasedProtocol(node, GetOutboundNetDevice(), innerTid);
+
+        if (m_protoGroup == ProtocolGroup::UET)
+        {
+            m_dataHeaderSize = m_headerSize;
+            return;
+        }
 
         /**
          * XXX Calculate the data header size.
@@ -286,6 +294,19 @@ DcbBaseApplication::SetupReceiverSocket()
             // Set stop time to max to avoid receiver socket close
             roceSocket->SetStopTime(Time::Max());
             roceSocket->SetRecvCallback(MakeCallback(&DcbBaseApplication::HandleRead, this));
+        }
+    }
+    else if (m_protoGroup == ProtocolGroup::UET)
+    {
+        // UetL4Protocol handles all incoming UDP port 4793 traffic directly in HandleUdpReceive
+        Ptr<UetL4Protocol> uetL4 = GetNode()->GetObject<UetL4Protocol>();
+        if (!uetL4)
+        {
+            Ptr<UdpBasedSocketFactory> sf = GetNode()->GetObject<UdpBasedSocketFactory>();
+            if (sf)
+            {
+                sf->AddUdpBasedProtocol(GetNode(), GetOutboundNetDevice(), UetL4Protocol::GetTypeId());
+            }
         }
     }
     // TCP
@@ -362,6 +383,9 @@ DcbBaseApplication::NodeIndexToAddr(uint32_t destNode) const
     case ProtocolGroup::RoCEv2:
         portNum = RoCEv2L4Protocol::DefaultServicePort();
         break;
+    case ProtocolGroup::UET:
+        portNum = UetL4Protocol::DefaultServicePort();
+        break;
     }
 
     if (m_destVip != Ipv4Address::GetZero())
@@ -390,7 +414,19 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
 {
     NS_LOG_FUNCTION(this);
 
-    // The InstanceTyoeId of socket is RoCEv2Socket
+    // Ensure UdpBasedSocketFactory selects the exact protocol (RoCEv2 vs UET)
+    if (m_protoGroup == ProtocolGroup::RoCEv2 || m_protoGroup == ProtocolGroup::UET)
+    {
+        Ptr<UdpBasedSocketFactory> sf = GetNode()->GetObject<UdpBasedSocketFactory>();
+        if (sf)
+        {
+            sf->SetNextProtocol(m_protoGroup == ProtocolGroup::UET
+                                    ? UetL4Protocol::PROT_NUMBER
+                                    : RoCEv2L4Protocol::PROT_NUMBER);
+        }
+    }
+
+    // The InstanceTyoeId of socket is RoCEv2Socket or UetSocket
     Ptr<Socket> socket = Socket::CreateSocket(GetNode(), m_socketTid);
     socket->SetIpTos(priority << 2);
     // bool isRoce = false;
@@ -478,6 +514,13 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
         srcPort = roceV2Socket->GetSrcPort();
         dstPort = roceV2Socket->GetDstPort();
     }
+    else if (m_protoGroup == ProtocolGroup::UET)
+    {
+        Ptr<UetSocket> uetSocket = DynamicCast<UetSocket>(socket);
+        NS_ASSERT(uetSocket);
+        srcPort = uetSocket->GetPdcId();
+        dstPort = UetL4Protocol::DefaultServicePort();
+    }
     else if (m_protoGroup == ProtocolGroup::TCP)
     {
         Ptr<TcpSocketBase> tcpSocket = DynamicCast<TcpSocketBase>(socket);
@@ -491,7 +534,8 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
     uint32_t outDevIdx = m_topology->GetOutDevIdx(GetNode(), destAddr.GetIpv4(), srcPort, dstPort);
     Ptr<NetDevice> outDev = GetNode()->GetDevice(outDevIdx);
     socket->BindToNetDevice(outDev);
-    if (m_protoGroup == ProtocolGroup::RoCEv2 && m_localVip != Ipv4Address::GetZero())
+    if ((m_protoGroup == ProtocolGroup::RoCEv2 || m_protoGroup == ProtocolGroup::UET) &&
+        m_localVip != Ipv4Address::GetZero())
     {
         Ptr<UdpBasedSocket> ubs = DynamicCast<UdpBasedSocket>(socket);
         if (ubs)
@@ -558,6 +602,34 @@ DcbBaseApplication::CreateNewSocket(InetSocketAddress destAddr, uint32_t priorit
             }
         }
     }
+    else if (m_protoGroup == ProtocolGroup::UET)
+    {
+        Ptr<UetSocket> uetSocket = DynamicCast<UetSocket>(socket);
+        if (uetSocket)
+        {
+            uetSocket->SetFlowCompleteCallback(
+                MakeCallback(&DcbBaseApplication::FlowCompletes, this));
+            for (const auto& [name, value] : m_socketAttributes)
+            {
+                uetSocket->SetAttribute(name, *value);
+            }
+            if (m_customMss > 0)
+            {
+                uetSocket->SetMss(m_customMss);
+            }
+            uetSocket->SetTrafficClass(static_cast<uint8_t>(priority & 0x07u));
+            Ipv4Address srcIpAddr =
+                (m_localVip != Ipv4Address::GetZero())
+                    ? m_localVip
+                    : m_topology->GetInterfaceOfNode(m_nodeIndex, outDevIdx).GetAddress();
+            Ipv4Address destIpAddr = destAddr.GetIpv4();
+            Time oneWayDelay = m_topology->GetDelay(srcIpAddr, destIpAddr);
+            if (oneWayDelay > Time(0))
+            {
+                uetSocket->SetBaseRtt(oneWayDelay * 2);
+            }
+        }
+    }
 
     socket->SetAllowBroadcast(false);
     // m_socket->SetConnectCallback (MakeCallback (&DcbBaseApplication::ConnectionSucceeded,
@@ -586,6 +658,20 @@ DcbBaseApplication::SendNextPacketWithTags(Flow* flow, std::vector<std::shared_p
         roceSocket->GetCcOps()->SetReady();
         Ptr<Packet> packet = Create<Packet>(flow->remainBytes);
         // Add tags to the packet
+        for (auto tag : tags)
+        {
+            packet->AddPacketTag(*tag);
+        }
+        flow->socket->Send(packet);
+        m_totBytes += flow->remainBytes;
+        flow->remainBytes = 0;
+        return;
+    }
+
+    Ptr<UetSocket> uetSocket = DynamicCast<UetSocket>(flow->socket);
+    if (uetSocket)
+    {
+        Ptr<Packet> packet = Create<Packet>(flow->remainBytes);
         for (auto tag : tags)
         {
             packet->AddPacketTag(*tag);
@@ -832,6 +918,21 @@ DcbBaseApplication::SetFlowIdentifier(Flow* flow, Ptr<Socket> socket)
             NS_FATAL_ERROR("Socket is not a RoCEv2 socket");
         }
     }
+    else if (m_protoGroup == ProtocolGroup::UET)
+    {
+        Ptr<UetSocket> uetSocket = DynamicCast<UetSocket>(socket);
+        if (uetSocket != nullptr)
+        {
+            Ipv4Address srcAddr = uetSocket->GetEffectiveSrcIp();
+            Ipv4Address dstAddr = uetSocket->GetPeerAddress();
+            flow->flowIdentifier =
+                FlowIdentifier(srcAddr, dstAddr, uetSocket->GetPdcId(), UetL4Protocol::DefaultServicePort());
+        }
+        else
+        {
+            NS_FATAL_ERROR("Socket is not a UetSocket");
+        }
+    }
     else if (m_protoGroup == ProtocolGroup::TCP)
     {
         Ptr<TcpSocketBase> tcpSocket = DynamicCast<TcpSocketBase>(socket);
@@ -915,6 +1016,27 @@ DcbBaseApplication::Stats::CollectAndCheck(std::map<Ptr<Socket>, Flow*> flows)
 
                 mFlowStats[flow->flowIdentifier] = roceStats;
                 vFlowStats.push_back(roceStats);
+            }
+        }
+        else if (m_app->GetProtoGroup() == ProtocolGroup::UET)
+        {
+            Ptr<UetSocket> uetSocket = DynamicCast<UetSocket>(socket);
+            if (uetSocket != nullptr)
+            {
+                auto uetStats = uetSocket->GetRoceCompatStats();
+                nTotalSizePkts += uetStats->nTotalSizePkts;
+                nTotalSizeBytes += uetStats->nTotalSizeBytes;
+                nTotalSentPkts += uetStats->nTotalSentPkts;
+                nTotalSentBytes += uetStats->nTotalSentBytes;
+                nTotalDeliverPkts += uetStats->nTotalDeliverPkts;
+                nTotalDeliverBytes += uetStats->nTotalDeliverBytes;
+                nRetxCount += uetStats->nRetxCount;
+                tStart = std::min(tStart, uetStats->tStart);
+                tFinish = std::max(tFinish,
+                                   uetStats->tFct > Time(0) ? uetStats->tFinish : Simulator::Now());
+
+                mFlowStats[flow->flowIdentifier] = uetStats;
+                vFlowStats.push_back(uetStats);
             }
         }
         else if (m_app->GetProtoGroup() == ProtocolGroup::TCP)

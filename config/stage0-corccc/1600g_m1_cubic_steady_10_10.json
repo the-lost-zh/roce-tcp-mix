@@ -125,7 +125,8 @@
       },
       {
         "nodes": "switch",
-        "bufferSize": "32750080B",
+        "bufferSize": "27950080B",
+        "sharedPoolBytes": 16777216,
         "bufferPerPort": "0B",
         "numQueuePerPort": 8,
         "numLosslessQueue": 2,

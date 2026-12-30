@@ -23,10 +23,14 @@
 #include "dcb-pfc-port.h"
 #include "pausable-queue-disc.h"
 #include "rocev2-socket.h"
+#include "switch-node.h"
+#include "ns3/uet-header.h"
+#include "ns3/vxlan-header.h"
 
 #include "ns3/address.h"
 #include "ns3/boolean.h"
 #include "ns3/callback.h"
+#include "ns3/channel.h"
 #include "ns3/ethernet-header.h"
 #include "ns3/fatal-error.h"
 #include "ns3/ipv4-header.h"
@@ -38,7 +42,9 @@
 #include "ns3/socket.h"
 #include "ns3/trace-source-accessor.h"
 #include "ns3/type-id.h"
+#include "ns3/udp-header.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace ns3
@@ -66,6 +72,31 @@ DcbTrafficControl::GetTypeId(void)
                           UintegerValue(32 * 1024 * 1024),
                           MakeUintegerAccessor(&DcbTrafficControl::SetBufferSize),
                           MakeUintegerChecker<uint32_t>())
+            .AddAttribute("EnableTrim",
+                          "Enable UE 1.1 switch hardware Packet Trimming",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&DcbTrafficControl::m_enableTrim),
+                          MakeBooleanChecker())
+            .AddAttribute("TrimThreshBytes",
+                          "Egress queue byte threshold to trigger Packet Trimming (0 = MMU overflow only)",
+                          UintegerValue(0),
+                          MakeUintegerAccessor(&DcbTrafficControl::m_trimThreshBytes),
+                          MakeUintegerChecker<uint32_t>())
+            .AddAttribute("TrimHighPriority",
+                          "High priority traffic class (TC_high) for trimmed headers",
+                          UintegerValue(7),
+                          MakeUintegerAccessor(&DcbTrafficControl::m_trimHighPriority),
+                          MakeUintegerChecker<uint8_t>())
+            .AddAttribute("EnableCsig",
+                          "Enable UE 1.1 CSIG max(Delay) in-band hop queueing delay telemetry",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&DcbTrafficControl::m_enableCsig),
+                          MakeBooleanChecker())
+            .AddAttribute("CsigQuantized",
+                          "Quantize CSIG max(Delay) using 5-bit logarithmic buckets",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&DcbTrafficControl::m_csigQuantized),
+                          MakeBooleanChecker())
             .AddTraceSource("BufferOverflow",
                             "Trace source indicating buffer overflow",
                             MakeTraceSourceAccessor(&DcbTrafficControl::m_bufferOverflowTrace),
@@ -142,6 +173,14 @@ DcbTrafficControl::Receive(Ptr<NetDevice> device,
     DeviceIndexTag tag(index);
     packet->AddPacketTag(tag); // egress will read the index from tag to decrement counter
 
+    // UE 1.1 §4.2.9.3: SOP ingress timestamping for switch-local CSIG max(Delay)
+    UetSwitchMetaTag forward;
+    if (m_enableCsig && packet->PeekPacketTag(forward))
+    {
+        CsigIngressTimeTag tsTag(static_cast<uint64_t>(Simulator::Now().GetNanoSeconds()));
+        packet->AddPacketTag(tsTag);
+    }
+
     bool found = false;
 
     for (auto i = m_handlers.rbegin(); i != m_handlers.rend(); i++)
@@ -169,7 +208,7 @@ DcbTrafficControl::Receive(Ptr<NetDevice> device,
 void
 DcbTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
 {
-    Ptr<Packet> pkt = item->GetPacket()->Copy();
+    Ptr<Packet> pkt = item->GetPacket();
     // Get inDev's priority and index from tag
     DeviceIndexTag devTag;
     pkt->PeekPacketTag(devTag);
@@ -183,12 +222,98 @@ DcbTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
     uint32_t outPortIndex = device->GetIfIndex();
     uint8_t outQueuePriority = inQueuePriority;
 
+    Ptr<Ipv4QueueDiscItem> ipv4Item = DynamicCast<Ipv4QueueDiscItem>(item);
+    UetSwitchMetaTag forwardData;
+    const bool isUetData = pkt->PeekPacketTag(forwardData);
+    if (m_disableLastHopUetEcn && isUetData && IsLastHopToHost(device))
+    {
+        forwardData.suppressEcn = true;
+        pkt->ReplacePacketTag(forwardData);
+    }
+    const bool canTrim = m_enableTrim && isUetData;
+    bool shouldTrimEarly = false;
+    uint8_t trimPrio = m_trimHighPriority;
+    if (canTrim && ipv4Item != nullptr)
+    {
+        const uint8_t dscp = static_cast<uint8_t>(ipv4Item->GetHeader().GetTos() >> 2);
+        if (UetHeader::IsDscpTrimmable(dscp))
+        {
+            Ptr<DcbNetDevice> dcbDev = DynamicCast<DcbNetDevice>(device);
+            uint32_t maxQueues = m_buffer.GetPort(outPortIndex).GetFCMmuQueueSize();
+            if (dcbDev != nullptr && dcbDev->GetQueueDisc() != nullptr)
+            {
+                maxQueues = std::min<uint32_t>(maxQueues,
+                                               dcbDev->GetQueueDisc()->GetNQueueDiscClasses());
+                if (m_trimThreshBytes > 0)
+                {
+                    uint32_t curQBytes =
+                        dcbDev->GetQueueDisc()->GetInnerQueueSize(outQueuePriority).GetValue();
+                    if (curQBytes >= m_trimThreshBytes)
+                    {
+                        shouldTrimEarly = true;
+                    }
+                }
+            }
+            if (maxQueues > 0 && trimPrio >= maxQueues)
+            {
+                trimPrio = static_cast<uint8_t>(maxQueues - 1);
+            }
+        }
+    }
+
+    auto performTrim = [&](Ptr<Ipv4QueueDiscItem> origItem) -> Ptr<Ipv4QueueDiscItem> {
+        const uint32_t origSize = origItem->GetPacket()->GetSize();
+        const bool lastHop = IsLastHopToHost(device);
+        Ptr<Ipv4QueueDiscItem> trimmedItem = TryTrimPacket(origItem, trimPrio, lastHop);
+        if (trimmedItem == nullptr)
+        {
+            return nullptr;
+        }
+        const uint32_t trimmedSize = trimmedItem->GetPacket()->GetSize();
+        CoSTag newCos;
+        newCos.SetCoS(trimPrio);
+        trimmedItem->GetPacket()->ReplacePacketTag(newCos);
+        inQueuePriority = trimPrio;
+        outQueuePriority = trimPrio;
+        ++m_trimPkts;
+        if (origSize > trimmedSize)
+        {
+            m_trimSavedBytes += (origSize - trimmedSize);
+        }
+        return trimmedItem;
+    };
+
+    if (shouldTrimEarly)
+    {
+        Ptr<Ipv4QueueDiscItem> trimmedItem = performTrim(ipv4Item);
+        if (trimmedItem != nullptr)
+        {
+            item = trimmedItem;
+            pkt = item->GetPacket();
+        }
+    }
+
     // Check enqueue admission
     bool success = m_buffer.InPacketProcess(inPortIndex,
                                             inQueuePriority,
                                             outPortIndex,
                                             outQueuePriority,
                                             pkt->GetSize());
+    if (!success && canTrim && !shouldTrimEarly && ipv4Item != nullptr &&
+        UetHeader::IsDscpTrimmable(static_cast<uint8_t>(ipv4Item->GetHeader().GetTos() >> 2)))
+    {
+        Ptr<Ipv4QueueDiscItem> trimmedItem = performTrim(ipv4Item);
+        if (trimmedItem != nullptr)
+        {
+            item = trimmedItem;
+            pkt = item->GetPacket();
+            success = m_buffer.InPacketProcess(inPortIndex,
+                                               inQueuePriority,
+                                               outPortIndex,
+                                               outQueuePriority,
+                                               pkt->GetSize());
+        }
+    }
     if (!success)
     {
         ++m_mmuDropPkts;
@@ -196,7 +321,7 @@ DcbTrafficControl::Send(Ptr<NetDevice> device, Ptr<QueueDiscItem> item)
         auto& entry = m_mmuDropByPortPrio[{outPortIndex, outQueuePriority}];
         ++entry.first;
         entry.second += pkt->GetSize();
-        m_bufferOverflowTrace(pkt);
+        m_bufferOverflowTrace(pkt->Copy());
         return;
     }
     const PortInfo& port = m_buffer.GetPort(inPortIndex);
@@ -223,12 +348,200 @@ DcbTrafficControl::EgressProcess(uint32_t outPort, uint32_t priority, Ptr<Packet
 
     m_buffer.OutPacketProcess(inPortIndex, inQueuePriority, outPort, priority, packet->GetSize());
 
+    // Read-only observation of the first forwarding decision, no per-flow switch state.
+    UetSwitchMetaTag data;
+    if (packet->PeekPacketTag(data) && !data.firstEgress)
+    {
+        data.firstEgress = outPort + 1;
+        packet->ReplacePacketTag(data);
+    }
+    // UE 1.1 §4.2.9.3: SOP egress timestamping -> max(Delay) CSIG update
+    if (m_enableCsig)
+    {
+        CsigIngressTimeTag tsTag;
+        if (packet->RemovePacketTag(tsTag))
+        {
+            uint64_t nowNs = static_cast<uint64_t>(Simulator::Now().GetNanoSeconds());
+            uint64_t rawDelay = (nowNs >= tsTag.GetIngressTimeNs())
+                                    ? (nowNs - tsTag.GetIngressTimeNs())
+                                    : 0ULL;
+            uint32_t hopDelayNs =
+                (rawDelay > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(rawDelay);
+            uint32_t csigValNs = UetCsigCodec::ApplyMode(hopDelayNs, m_csigQuantized);
+            UpdateInbandCsig(packet, csigValNs);
+            ++m_csigMarkedPkts;
+            if (csigValNs > m_csigMaxDelayNs)
+            {
+                m_csigMaxDelayNs = csigValNs;
+            }
+        }
+    }
+
+    // Refine read-only diagnostic tag to distinguish core vs last-hop switch ECN
+    Ptr<Node> node = GetObject<Node>();
+    if (node != nullptr && outPort < node->GetNDevices())
+    {
+        UetEcnDiagTag ecnDiag;
+        if (packet->PeekPacketTag(ecnDiag) && ecnDiag.IsMarkedThisHop())
+        {
+            ecnDiag.SetMarkedThisHop(false);
+            if (IsLastHopToHost(node->GetDevice(outPort)))
+            {
+                ecnDiag.SetMarkedByLastHopSwitchEcn(true);
+            }
+            else
+            {
+                ecnDiag.SetMarkedBySwitchEcn(true);
+            }
+            packet->ReplacePacketTag(ecnDiag);
+        }
+    }
+
     // Call the packet out pipeline of the ingress port
     PortInfo& port = m_buffer.GetPort(outPort);
     port.CallFCPacketOutPipeline(inPortIndex, priority, packet);
     if (port.FcEnabled())
     {
         port.GetFC()->EgressProcess(packet);
+    }
+}
+
+bool
+DcbTrafficControl::IsLastHopToHost(Ptr<NetDevice> outDevice) const
+{
+    if (outDevice == nullptr)
+    {
+        return false;
+    }
+    Ptr<Channel> ch = outDevice->GetChannel();
+    if (ch == nullptr)
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < ch->GetNDevices(); ++i)
+    {
+        Ptr<NetDevice> peerDev = ch->GetDevice(i);
+        if (peerDev != nullptr && peerDev != outDevice)
+        {
+            Ptr<Node> peerNode = peerDev->GetNode();
+            if (peerNode != nullptr && DynamicCast<SwitchNode>(peerNode) == nullptr)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+Ptr<Ipv4QueueDiscItem>
+DcbTrafficControl::TryTrimPacket(Ptr<Ipv4QueueDiscItem> ipv4Item,
+                                 uint8_t trimPrio,
+                                 bool isLastHop) const
+{
+    Ptr<Packet> origPkt = ipv4Item->GetPacket();
+    const uint32_t pktSize = origPkt->GetSize();
+    if (pktSize <= 8u + UetHeader::SERIALIZED_SIZE)
+    {
+        return nullptr;
+    }
+
+    // Determine exact minimum header length to keep so all protocol headers + UetHeader survive
+    UdpHeader outerUdp;
+    origPkt->PeekHeader(outerUdp);
+    uint32_t keepBytes = 8u + UetHeader::SERIALIZED_SIZE;
+    if (outerUdp.GetDestinationPort() == VxlanHeader::UDP_DST_PORT)
+    {
+        // Outer UDP(8) + VXLAN(8) + Inner Eth(14) + Inner IPv4(20) + Inner UDP(8) + UetHeader(44)
+        keepBytes = 8u + 8u + 14u + 20u + 8u + UetHeader::SERIALIZED_SIZE;
+    }
+    if (pktSize <= keepBytes)
+    {
+        return nullptr;
+    }
+
+    Ptr<Packet> trimmedPkt = origPkt->Copy();
+    trimmedPkt->RemoveAtEnd(pktSize - keepBytes);
+
+    UetSwitchMetaTag metaTag;
+    trimmedPkt->PeekPacketTag(metaTag);
+    metaTag.SetTrimmed(isLastHop);
+    trimmedPkt->ReplacePacketTag(metaTag);
+
+    Ipv4Header newIpHdr = ipv4Item->GetHeader();
+    uint8_t ecnBits = static_cast<uint8_t>(newIpHdr.GetTos() & 0x03u);
+    uint8_t trimmedDscp = UetHeader::MakeTrimmedDscp(trimPrio, isLastHop);
+    newIpHdr.SetTos(static_cast<uint8_t>((trimmedDscp << 2) | ecnBits));
+
+    return Create<Ipv4QueueDiscItem>(trimmedPkt,
+                                     ipv4Item->GetAddress(),
+                                     ipv4Item->GetProtocol(),
+                                     newIpHdr);
+}
+
+void
+DcbTrafficControl::UpdateInbandCsig(Ptr<Packet> l4Packet, uint32_t hopDelayNs) const
+{
+    UetSwitchMetaTag metaTag;
+    // Only DATA carries this forward telemetry context. Never touch reflected ACK/NACK.
+    if (!l4Packet->PeekPacketTag(metaTag))
+    {
+        return;
+    }
+    metaTag.UpdateMaxDelayNs(hopDelayNs, m_csigQuantized);
+    l4Packet->ReplacePacketTag(metaTag);
+
+    // Also update serialized in-band UetHeader::csigDelayNs when UET header is present
+    if (l4Packet->GetSize() < 8u + UetHeader::SERIALIZED_SIZE)
+    {
+        return;
+    }
+    UdpHeader outerUdp;
+    l4Packet->PeekHeader(outerUdp);
+    if (outerUdp.GetDestinationPort() == UetHeader::UET_UDP_PORT)
+    {
+        l4Packet->RemoveHeader(outerUdp);
+        UetHeader uetHdr;
+        l4Packet->RemoveHeader(uetHdr);
+        if (uetHdr.GetPacketType() == UetHeader::DATA &&
+            (!uetHdr.HasFlag(UetHeader::FLAG_CSIG_VALID) || hopDelayNs > uetHdr.GetCsigDelayNs()))
+        {
+            uetHdr.SetCsigDelayNs(hopDelayNs, m_csigQuantized);
+        }
+        l4Packet->AddHeader(uetHdr);
+        l4Packet->AddHeader(outerUdp);
+    }
+    else if (outerUdp.GetDestinationPort() == VxlanHeader::UDP_DST_PORT &&
+             l4Packet->GetSize() >= 58u + UetHeader::SERIALIZED_SIZE)
+    {
+        l4Packet->RemoveHeader(outerUdp);
+        VxlanHeader vxlanHdr;
+        l4Packet->RemoveHeader(vxlanHdr);
+        EthernetHeader innerEth(false);
+        l4Packet->RemoveHeader(innerEth);
+        Ipv4Header innerIp;
+        l4Packet->RemoveHeader(innerIp);
+        if (innerIp.GetProtocol() == 17u)
+        {
+            UdpHeader innerUdp;
+            l4Packet->RemoveHeader(innerUdp);
+            if (innerUdp.GetDestinationPort() == UetHeader::UET_UDP_PORT)
+            {
+                UetHeader uetHdr;
+                l4Packet->RemoveHeader(uetHdr);
+                if (uetHdr.GetPacketType() == UetHeader::DATA &&
+            (!uetHdr.HasFlag(UetHeader::FLAG_CSIG_VALID) ||
+                    hopDelayNs > uetHdr.GetCsigDelayNs()))
+                {
+                    uetHdr.SetCsigDelayNs(hopDelayNs, m_csigQuantized);
+                }
+                l4Packet->AddHeader(uetHdr);
+            }
+            l4Packet->AddHeader(innerUdp);
+        }
+        l4Packet->AddHeader(innerIp);
+        l4Packet->AddHeader(innerEth);
+        l4Packet->AddHeader(vxlanHdr);
+        l4Packet->AddHeader(outerUdp);
     }
 }
 
@@ -259,7 +572,9 @@ DcbTrafficControl::PeekPriorityOfPacket(const Ptr<const Packet> packet)
 {
     Ipv4Header ipv4Header;
     packet->PeekHeader(ipv4Header);
-    return RoCEv2Socket::IpTos2Priority(ipv4Header.GetTos());
+    UetSwitchMetaTag data;
+    auto priority = RoCEv2Socket::IpTos2Priority(ipv4Header.GetTos());
+    return packet->PeekPacketTag(data) ? (priority & 7u) : priority;
 }
 
 DcbTrafficControl::PortInfo::PortInfo()

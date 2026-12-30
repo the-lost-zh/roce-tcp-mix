@@ -5,6 +5,7 @@
 #include "jakiro-parser.h"
 
 #include "ns3/hash.h"
+#include "ns3/uet-header.h"
 #include "ns3/vxlan-header.h"
 
 #include <algorithm>
@@ -82,6 +83,36 @@ ParseInnerL4Bytes(const uint8_t* l4Buf,
             meta.psn = ReadBe32(bth + 8) & 0x00FFFFFFu;
             meta.isRcRoce = ((meta.bthOpcode >> 5) == 0b000u);
             meta.isControlPkt = (meta.bthOpcode == JakiroParser::BTH_OPCODE_CNP);
+        }
+        else if (meta.dstPort == JakiroParser::UET_UDP_DST_PORT)
+        {
+            // UDP (8B) + UetHeader (44B)
+            meta.isUet = true;
+            meta.isRcRoce = false;
+            if (availL4Len >= 24 && fullL4PktLen >= 8u + UetHeader::SERIALIZED_SIZE)
+            {
+                const uint8_t* uet = l4Buf + 8;
+                const uint8_t pktType = uet[0];
+                meta.srcQpn = ReadBe32(uet + 4);  // cccId
+                meta.dstQpn = ReadBe32(uet + 8);  // pdcId
+                meta.psn = ReadBe32(uet + 12);
+                if (pktType == static_cast<uint8_t>(UetHeader::DATA))
+                {
+                    // Stage 1 Naive Jakiro: UET data packets share RDMA class in untouched DHTB
+                    meta.streamClass = JakiroStreamClass::ROCEV2;
+                    meta.isControlPkt = false;
+                }
+                else
+                {
+                    // UET ACK / NACK / Credit CP bypass data metering
+                    meta.streamClass = JakiroStreamClass::OTHER;
+                    meta.isControlPkt = true;
+                }
+            }
+            else
+            {
+                meta.streamClass = JakiroStreamClass::OTHER;
+            }
         }
         else
         {
@@ -222,7 +253,16 @@ JakiroParser::ParseRx(Ptr<const Packet> tcPkt,
     const uint32_t availL4 = (copyLen > l4Off) ? (copyLen - l4Off) : 0u;
     const uint32_t fullL4 = pktLen - l4Off;
 
-    return ParseInnerL4Bytes(buf + l4Off, availL4, fullL4, innerProto, meta);
+    if (!ParseInnerL4Bytes(buf + l4Off, availL4, fullL4, innerProto, meta))
+    {
+        return false;
+    }
+    // buf[1] is the wire IP ToS for both VXLAN and bare IPv4. The UET DSCP
+    // namespace does not apply to other traffic in the same tunnel.
+    meta.outerDscp = static_cast<uint8_t>(buf[1] >> 2);
+    meta.outerTrimmed = meta.isUet && meta.streamClass == JakiroStreamClass::ROCEV2 &&
+                        UetHeader::IsDscpTrimmed(meta.outerDscp);
+    return true;
 }
 
 bool
@@ -273,7 +313,8 @@ JakiroParser::InheritEcnToInner(uint8_t outerEcn, Ipv4Header& innerIp, bool& rfc
 uint16_t
 JakiroParser::ComputeVxlanUdpSrcPort(const JakiroPktMeta& meta)
 {
-    const bool roce = meta.streamClass == JakiroStreamClass::ROCEV2;
+    // For UET, hash meta.srcPort (PCM LB entropy port) so multipath spraying works over VXLAN
+    const bool roce = (meta.streamClass == JakiroStreamClass::ROCEV2 && !meta.isUet);
     const uint32_t fields[] = {meta.srcVip, meta.dstVip, roce ? meta.srcQpn : meta.srcPort,
                                roce ? meta.dstQpn : meta.dstPort};
     uint8_t key[17];

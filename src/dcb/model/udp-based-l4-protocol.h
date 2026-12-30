@@ -99,6 +99,13 @@ class UdpBasedL4Protocol : public Object
               uint32_t dport,
               Ptr<Ipv4Route> route);
 
+    void SendWithUdpSrcPort(Ptr<Packet> packet,
+                            Ipv4Address saddr,
+                            Ipv4Address daddr,
+                            uint16_t udpSport,
+                            uint16_t udpDport,
+                            Ptr<Ipv4Route> route);
+
     void DeAllocate(InnerEndPoint* endPoint);
 
     Ipv4Address GetLocalAddress() const;

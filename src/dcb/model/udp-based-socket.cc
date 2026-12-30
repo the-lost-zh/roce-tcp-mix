@@ -643,7 +643,8 @@ UdpBasedSocketFactory::AddUdpBasedProtocol(Ptr<Node> node, Ptr<NetDevice> dev, T
     Ptr<UdpBasedL4Protocol> protoObj = node->GetObject<UdpBasedL4Protocol>(protoTid);
     if (protoObj != nullptr)
     {
-        // Already added, return the header size
+        // Already added: ensure m_nextProto points to this protocol and return header size
+        SetNextProtocol(protoObj->GetProtocolNumber());
         return protoObj->GetHeaderSize();
     }
 

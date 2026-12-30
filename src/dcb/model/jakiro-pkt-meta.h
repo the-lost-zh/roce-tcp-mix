@@ -21,7 +21,10 @@ struct JakiroPktMeta
 {
     bool isVxlan{false};
     bool isRcRoce{false};     // (bthOpcode >> 5) == 0b000
-    bool isControlPkt{false}; // CNP (0x80) or TCP SYN/FIN/RST
+    bool isUet{false};        // UDP dstPort == 4793 (UE 1.1 UET)
+    bool outerTrimmed{false}; // UET DATA with core or last-hop Trim DSCP
+    uint8_t outerDscp{0};      // Preserve the received class and configured priority
+    bool isControlPkt{false}; // CNP (0x80), UET control CP, or TCP SYN/FIN/RST
     JakiroStreamClass streamClass{JakiroStreamClass::OTHER};
     uint8_t outerEcn{0};
     uint8_t innerEcn{0};
@@ -47,6 +50,7 @@ struct JakiroConfigFlags
     bool enabled{false};
     bool enableM1Vxlan{false};
     bool enableM2Dhtb{false};
+    bool markUetEcn{true};
     bool enableM3Rcft{false};
     bool enableM4SgNft{false};
 };

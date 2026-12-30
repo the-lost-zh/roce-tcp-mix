@@ -22,6 +22,7 @@
 #include "dcb-traffic-control.h"
 #include "fifo-queue-disc-ecn.h"
 #include "rocev2-socket.h"
+#include "ns3/uet-header.h"
 
 #include "ns3/assert.h"
 #include "ns3/boolean.h"
@@ -242,6 +243,11 @@ PausableQueueDisc::DoEnqueue(Ptr<QueueDiscItem> item)
             return false;
         }
         priority = RoCEv2Socket::IpTos2Priority(ipv4Qdi->GetHeader().GetTos());
+        UetSwitchMetaTag data;
+        if (item->GetPacket()->PeekPacketTag(data))
+        {
+            priority &= 7u;
+        }
     }
     NS_ASSERT_MSG(priority < DcbTrafficControl::PRIORITY_NUMBER,
                   "Priority should be 0~" << DcbTrafficControl::PRIORITY_NUMBER - 1

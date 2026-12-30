@@ -19,6 +19,7 @@
 
 #include "json-topology-helper.h"
 
+#include "ns3/dcb-traffic-control.h"
 #include "ns3/jakiro-traffic-control.h"
 #include "ns3/json-utils.h"
 #include "ns3/rocev2-l4-protocol.h"
@@ -42,6 +43,8 @@ ConstructFcHelper(const boost::json::object& fcConfig)
 {
     std::shared_ptr<DcbFcHelper> fcHelper = std::make_shared<DcbFcHelper>();
 
+    JsonCallIfExistsInt<uint32_t>(fcConfig, "sharedPoolBytes",
+        [fcHelper](uint32_t n) { fcHelper->SetSharedPoolBytes(n); });
     // Read and set the attributes of fcHelper
     JsonCallIfExistsString(fcConfig, "bufferSize", [fcHelper](std::string bufferSize) {
         fcHelper->SetBufferSize(QueueSize(bufferSize));
@@ -139,6 +142,7 @@ ParseJakiroFlags(const boost::json::object& configObj)
     const boost::json::object& jObj = it->value().as_object();
     JsonCallIfExistsBool(jObj, "enabled", [&flags](bool v) { flags.enabled = v; });
     JsonCallIfExistsBool(jObj, "enableM1Vxlan", [&flags](bool v) { flags.enableM1Vxlan = v; });
+    JsonCallIfExistsBool(jObj, "markUetEcn", [&flags](bool v) { flags.markUetEcn = v; });
     JsonCallIfExistsBool(jObj, "enableM2Dhtb", [&flags](bool v) { flags.enableM2Dhtb = v; });
     JsonCallIfExistsBool(jObj, "enableM3Rcft", [&flags](bool v) { flags.enableM3Rcft = v; });
     JsonCallIfExistsBool(jObj, "enableM4SgNft", [&flags](bool v) { flags.enableM4SgNft = v; });
@@ -1363,6 +1367,45 @@ BuildTopology(boost::json::object& configObj)
                                                        }
                                                    }));
                 }
+            }
+        }
+    }
+
+    // Apply optional UE 1.1 switch hardware capabilities (Packet Trimming & CSIG max(Delay))
+    if (configObj.find("uetSwitchConfig") != configObj.end() &&
+        configObj.at("uetSwitchConfig").is_object())
+    {
+        const boost::json::object& uSw = configObj.at("uetSwitchConfig").as_object();
+        bool enableTrim = false;
+        uint32_t trimThreshBytes = 0;
+        uint8_t trimHighPriority = 7;
+        bool enableCsig = false;
+        bool csigQuantized = false;
+        bool disableLastHopUetEcn = false;
+        JsonCallIfExistsBool(uSw, "disableLastHopUetEcn", [&](bool v) { disableLastHopUetEcn = v; });
+        JsonCallIfExistsBool(uSw, "enableTrim", [&](bool v) { enableTrim = v; });
+        if (uSw.find("trimThreshBytes") != uSw.end())
+        {
+            trimThreshBytes = static_cast<uint32_t>(ConvertToUint(uSw.at("trimThreshBytes")));
+        }
+        if (uSw.find("trimHighPriority") != uSw.end())
+        {
+            trimHighPriority = static_cast<uint8_t>(ConvertToUint(uSw.at("trimHighPriority")));
+        }
+        JsonCallIfExistsBool(uSw, "enableCsig", [&](bool v) { enableCsig = v; });
+        JsonCallIfExistsBool(uSw, "csigQuantized", [&](bool v) { csigQuantized = v; });
+
+        for (auto swIt = topology->switches_begin(); swIt != topology->switches_end(); ++swIt)
+        {
+            Ptr<DcbTrafficControl> swTc = (*swIt)->GetObject<DcbTrafficControl>();
+            if (swTc != nullptr)
+            {
+                swTc->SetDisableLastHopUetEcn(disableLastHopUetEcn);
+                swTc->SetEnableTrim(enableTrim);
+                swTc->SetTrimThreshBytes(trimThreshBytes);
+                swTc->SetTrimHighPriority(trimHighPriority);
+                swTc->SetEnableCsig(enableCsig);
+                swTc->SetCsigQuantized(csigQuantized);
             }
         }
     }

@@ -55,6 +55,12 @@ build_lib(
 	  utils/real-time-stats-tag.cc
 	  utils/flow-identifier.cc
 	  utils/vxlan-header.cc
+	  utils/uet-header.cc
+	  model/uet-pcm-load-balancer.cc
+	  model/uet-nscc.cc
+	  model/uet-rccc.cc
+	  model/uet-socket.cc
+	  model/uet-l4-protocol.cc
 	  model/jakiro-parser.cc
 	  model/jakiro-dhtb-meter.cc
 	  model/jakiro-rcft-table.cc
@@ -115,6 +121,12 @@ build_lib(
 	  utils/real-time-stats-tag.h
 	  utils/flow-identifier.h
 	  utils/vxlan-header.h
+	  utils/uet-header.h
+	  model/uet-pcm-load-balancer.h
+	  model/uet-nscc.h
+	  model/uet-rccc.h
+	  model/uet-socket.h
+	  model/uet-l4-protocol.h
 	  model/jakiro-pkt-meta.h
 	  model/jakiro-parser.h
 	  model/jakiro-dhtb-meter.h

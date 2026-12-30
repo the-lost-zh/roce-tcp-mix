@@ -20,6 +20,7 @@ class JakiroParser
 {
   public:
     static constexpr uint16_t ROCEV2_UDP_DST_PORT = 4791;
+    static constexpr uint16_t UET_UDP_DST_PORT = 4793;
     static constexpr uint16_t VXLAN_UDP_DST_PORT = 4789;
     static constexpr uint16_t VXLAN_SRC_PORT_MIN = 49152;
     static constexpr uint16_t VXLAN_SRC_PORT_SPAN = 16384; // 49152..65535

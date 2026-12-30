@@ -255,9 +255,48 @@ class DcbTrafficControl : public TrafficControlLayer
         return (it != m_mmuDropByPortPrio.end()) ? it->second : std::pair<uint64_t, uint64_t>{0, 0};
     }
 
+    // UE 1.1 Standard Switch Hardware Capabilities (Packet Trimming & CSIG max(Delay))
+    void SetDisableLastHopUetEcn(bool value) { m_disableLastHopUetEcn = value; }
+    void SetEnableTrim(bool enable) { m_enableTrim = enable; }
+    uint32_t GetSharedPoolBytes() { return m_buffer.GetSharedSize(); }
+    bool GetEnableTrim() const { return m_enableTrim; }
+
+    void SetTrimThreshBytes(uint32_t bytes) { m_trimThreshBytes = bytes; }
+    uint32_t GetTrimThreshBytes() const { return m_trimThreshBytes; }
+
+    void SetTrimHighPriority(uint8_t prio) { m_trimHighPriority = prio; }
+    uint8_t GetTrimHighPriority() const { return m_trimHighPriority; }
+
+    void SetEnableCsig(bool enable) { m_enableCsig = enable; }
+    bool GetEnableCsig() const { return m_enableCsig; }
+
+    void SetCsigQuantized(bool quantized) { m_csigQuantized = quantized; }
+    bool GetCsigQuantized() const { return m_csigQuantized; }
+
+    uint64_t GetTrimPkts() const { return m_trimPkts; }
+    uint64_t GetTrimSavedBytes() const { return m_trimSavedBytes; }
+    uint64_t GetCsigMarkedPkts() const { return m_csigMarkedPkts; }
+    uint32_t GetCsigMaxDelayNs() const { return m_csigMaxDelayNs; }
+
   protected:
+    bool IsLastHopToHost(Ptr<NetDevice> outDevice) const;
+    Ptr<Ipv4QueueDiscItem> TryTrimPacket(Ptr<Ipv4QueueDiscItem> ipv4Item,
+                                         uint8_t trimPrio,
+                                         bool isLastHop) const;
+    void UpdateInbandCsig(Ptr<Packet> l4Packet, uint32_t hopDelayNs) const;
+
     TracedCallback<Ptr<const Packet>> m_bufferOverflowTrace;
     uint64_t m_mmuDropPkts{0};
+    bool m_disableLastHopUetEcn{false};
+    bool m_enableTrim{false};
+    uint32_t m_trimThreshBytes{0};
+    uint8_t m_trimHighPriority{7};
+    bool m_enableCsig{false};
+    bool m_csigQuantized{false};
+    uint64_t m_trimPkts{0};
+    uint64_t m_trimSavedBytes{0};
+    uint64_t m_csigMarkedPkts{0};
+    uint32_t m_csigMaxDelayNs{0};
     uint64_t m_mmuDropBytes{0};
     std::map<std::pair<uint32_t, uint8_t>, std::pair<uint64_t, uint64_t>> m_mmuDropByPortPrio;
 

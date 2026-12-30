@@ -31,6 +31,7 @@
 #include "ns3/rocev2-hpcc.h"
 #include "ns3/rocev2-swift.h"
 #include "ns3/rocev2-timely.h"
+#include "ns3/uet-l4-protocol.h"
 
 #include <fstream>
 #include <iostream>
@@ -157,10 +158,15 @@ OutputStats(boost::json::object& conf,
         uint64_t hostPfcDurationNs = 0;
         uint64_t switchPfcPauses = 0;
         uint64_t switchPfcDurationNs = 0;
+        boost::json::array sharedPools;
         uint64_t switchMmuDropPkts = 0;
         uint64_t switchMmuDropBytes = 0;
         uint64_t switchQdiscDropPkts = 0;
         uint64_t switchQdiscDropBytes = 0;
+        uint64_t switchTrimPkts = 0;
+        uint64_t switchTrimSavedBytes = 0;
+        uint64_t switchCsigMarkedPkts = 0;
+        uint32_t switchCsigMaxDelayNs = 0;
         uint32_t maxSwitchQueueBytes = 0;
 
         for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
@@ -172,8 +178,14 @@ OutputStats(boost::json::object& conf,
                 Ptr<DcbTrafficControl> swTc = node->GetObject<DcbTrafficControl>();
                 if (swTc)
                 {
+                    sharedPools.emplace_back(swTc->GetSharedPoolBytes());
                     switchMmuDropPkts += swTc->GetTotalMmuDropPkts();
                     switchMmuDropBytes += swTc->GetTotalMmuDropBytes();
+                    switchTrimPkts += swTc->GetTrimPkts();
+                    switchTrimSavedBytes += swTc->GetTrimSavedBytes();
+                    switchCsigMarkedPkts += swTc->GetCsigMarkedPkts();
+                    switchCsigMaxDelayNs =
+                        std::max(switchCsigMaxDelayNs, swTc->GetCsigMaxDelayNs());
                 }
             }
             for (uint32_t devi = 0; devi < node->GetNDevices(); ++devi)
@@ -222,6 +234,7 @@ OutputStats(boost::json::object& conf,
             }
         }
         auto& ov = outputObj["overallStatistics"].as_object();
+        ov["switchSharedPoolsBytes"] = sharedPools;
         ov["hostPfcPauseCount"] = hostPfcPauses;
         ov["hostPfcPauseDurationNs"] = hostPfcDurationNs;
         ov["switchPfcPauseCount"] = switchPfcPauses;
@@ -234,7 +247,149 @@ OutputStats(boost::json::object& conf,
         ov["switchQdiscDropBytes"] = switchQdiscDropBytes;
         ov["totalSwitchDropPkts"] = switchMmuDropPkts + switchQdiscDropPkts;
         ov["totalSwitchDropBytes"] = switchMmuDropBytes + switchQdiscDropBytes;
+        ov["switchTrimPkts"] = switchTrimPkts;
+        ov["switchTrimSavedBytes"] = switchTrimSavedBytes;
+        ov["switchCsigMarkedPkts"] = switchCsigMarkedPkts;
+        ov["switchCsigMaxDelayNs"] = switchCsigMaxDelayNs;
         ov["maxSwitchQueueBytes"] = maxSwitchQueueBytes;
+
+        // Export UET statistics if UetL4Protocol is installed on any host
+        bool hasUet = false;
+        UetNodeStats uetAgg{};
+        boost::json::array uetHostsArray;
+        for (uint32_t nIdx = 0; nIdx < topology->GetNNodes(); ++nIdx)
+        {
+            if (!topology->IsHost(nIdx))
+            {
+                continue;
+            }
+            Ptr<UetL4Protocol> uetL4 = topology->GetNode(nIdx).nodePtr->GetObject<UetL4Protocol>();
+            if (!uetL4)
+            {
+                continue;
+            }
+            hasUet = true;
+            UetNodeStats st = uetL4->CollectNodeStats();
+            uetAgg.lbPenaltyCount += st.lbPenaltyCount;
+            uetAgg.lbNaturalChanges += st.lbNaturalChanges;
+            uetAgg.lbPathChanges += st.lbPathChanges;
+            uetAgg.invalidPathChanges += st.invalidPathChanges;
+            uetAgg.unresolvedPathChanges += st.unresolvedPathChanges;
+            uetAgg.pendingRetxBytes += st.pendingRetxBytes;
+            uetAgg.inflightPkts += st.inflightPkts;
+            uetAgg.creditTimeoutCount += st.creditTimeoutCount;
+            uetAgg.dataTxPkts += st.dataTxPkts;
+            uetAgg.dataTxBytes += st.dataTxBytes;
+            uetAgg.retxPkts += st.retxPkts;
+            uetAgg.retxBytes += st.retxBytes;
+            uetAgg.ackTxPkts += st.ackTxPkts;
+            uetAgg.ackRxPkts += st.ackRxPkts;
+            uetAgg.ackEcnRxPkts += st.ackEcnRxPkts;
+            uetAgg.nackTxPkts += st.nackTxPkts;
+            uetAgg.nackRxPkts += st.nackRxPkts;
+            uetAgg.trimNackRxPkts += st.trimNackRxPkts;
+            uetAgg.lastHopTrimNackRxPkts += st.lastHopTrimNackRxPkts;
+            uetAgg.creditCpTxPkts += st.creditCpTxPkts;
+            uetAgg.creditCpRxPkts += st.creditCpRxPkts;
+            uetAgg.creditReqTxPkts += st.creditReqTxPkts;
+            uetAgg.creditReqRxPkts += st.creditReqRxPkts;
+            uetAgg.rtoLossCount += st.rtoLossCount;
+            uetAgg.rxDataPkts += st.rxDataPkts;
+            uetAgg.rxDupDataPkts += st.rxDupDataPkts;
+            uetAgg.rxDeliveredBytes += st.rxDeliveredBytes;
+            uetAgg.rxTrimmedPkts += st.rxTrimmedPkts;
+            uetAgg.rxCsigValidPkts += st.rxCsigValidPkts;
+            uetAgg.maxObservedCsigDelayNs =
+                std::max(uetAgg.maxObservedCsigDelayNs, st.maxObservedCsigDelayNs);
+            uetAgg.lbEntropySwitchCount += st.lbEntropySwitchCount;
+            uetAgg.validLbSwitchCount += st.validLbSwitchCount;
+            uetAgg.invalidLbSwitchCount += st.invalidLbSwitchCount;
+            uetAgg.invalidLbDhtbSwitchCount += st.invalidLbDhtbSwitchCount;
+            uetAgg.invalidLbLastHopSwitchCount += st.invalidLbLastHopSwitchCount;
+            uetAgg.activeCccCount += st.activeCccCount;
+            uetAgg.totalPdcCount += st.totalPdcCount;
+            if (st.firstLbSwitchNs > 0 &&
+                (uetAgg.firstLbSwitchNs == 0 || st.firstLbSwitchNs < uetAgg.firstLbSwitchNs))
+            {
+                uetAgg.firstLbSwitchNs = st.firstLbSwitchNs;
+            }
+            if (st.lastLbSwitchNs > uetAgg.lastLbSwitchNs)
+            {
+                uetAgg.lastLbSwitchNs = st.lastLbSwitchNs;
+            }
+            uetHostsArray.emplace_back(boost::json::object{
+                {"hostNode", nIdx},
+                {"dataTxPkts", st.dataTxPkts},
+                {"dataTxBytes", st.dataTxBytes},
+                {"retxPkts", st.retxPkts},
+                {"rxDeliveredBytes", st.rxDeliveredBytes},
+                {"rxTrimmedPkts", st.rxTrimmedPkts},
+                {"creditCpTxPkts", st.creditCpTxPkts},
+                {"creditCpRxPkts", st.creditCpRxPkts},
+                {"lbEntropySwitchCount", st.lbEntropySwitchCount},
+                {"invalidLbSwitchCount", st.invalidLbSwitchCount},
+                {"activeCccCount", st.activeCccCount},
+                {"totalPdcCount", st.totalPdcCount}});
+        }
+        if (hasUet)
+        {
+            double activeMs =
+                (finishTime > startTime) ? (finishTime - startTime).GetSeconds() * 1000.0 : 0.0;
+            double switchPerMs = (activeMs > 1e-6)
+                                     ? (static_cast<double>(uetAgg.lbEntropySwitchCount) / activeMs)
+                                     : 0.0;
+            double invalidSwitchPerMs =
+                (activeMs > 1e-6)
+                    ? (static_cast<double>(uetAgg.invalidLbSwitchCount) / activeMs)
+                    : 0.0;
+            outputObj["uetStatistics"] = boost::json::object{
+                {"summary",
+                 boost::json::object{
+                     {"switchTrimPkts", switchTrimPkts},
+                     {"switchTrimSavedBytes", switchTrimSavedBytes},
+                     {"switchCsigMarkedPkts", switchCsigMarkedPkts},
+                     {"switchCsigMaxDelayNs", switchCsigMaxDelayNs},
+                     {"dataTxPkts", uetAgg.dataTxPkts},
+                     {"dataTxBytes", uetAgg.dataTxBytes},
+                     {"retxPkts", uetAgg.retxPkts},
+                     {"retxBytes", uetAgg.retxBytes},
+                     {"ackTxPkts", uetAgg.ackTxPkts},
+                     {"ackRxPkts", uetAgg.ackRxPkts},
+                     {"ackEcnRxPkts", uetAgg.ackEcnRxPkts},
+                     {"nackTxPkts", uetAgg.nackTxPkts},
+                     {"nackRxPkts", uetAgg.nackRxPkts},
+                     {"trimNackRxPkts", uetAgg.trimNackRxPkts},
+                     {"lastHopTrimNackRxPkts", uetAgg.lastHopTrimNackRxPkts},
+                     {"creditCpTxPkts", uetAgg.creditCpTxPkts},
+                     {"creditCpRxPkts", uetAgg.creditCpRxPkts},
+                     {"creditReqTxPkts", uetAgg.creditReqTxPkts},
+                     {"creditReqRxPkts", uetAgg.creditReqRxPkts},
+                     {"rtoLossCount", uetAgg.rtoLossCount},
+                     {"rxDataPkts", uetAgg.rxDataPkts},
+                     {"rxDupDataPkts", uetAgg.rxDupDataPkts},
+                     {"rxDeliveredBytes", uetAgg.rxDeliveredBytes},
+                     {"rxTrimmedPkts", uetAgg.rxTrimmedPkts},
+                     {"rxCsigValidPkts", uetAgg.rxCsigValidPkts},
+                     {"maxObservedCsigDelayNs", uetAgg.maxObservedCsigDelayNs},
+                     {"lbPenaltyCount", uetAgg.lbPenaltyCount},
+                     {"lbNaturalChanges", uetAgg.lbNaturalChanges},
+                     {"lbPathChanges", uetAgg.lbPathChanges},
+                     {"invalidPathChanges", uetAgg.invalidPathChanges},
+                     {"unresolvedPathChanges", uetAgg.unresolvedPathChanges},
+                     {"pendingRetxBytes", uetAgg.pendingRetxBytes},
+                     {"inflightPkts", uetAgg.inflightPkts},
+                     {"creditTimeoutCount", uetAgg.creditTimeoutCount},
+                     {"lbEntropySwitchCount", uetAgg.lbEntropySwitchCount},
+                     {"validLbSwitchCount", uetAgg.validLbSwitchCount},
+                     {"invalidLbSwitchCount", uetAgg.invalidLbSwitchCount},
+                     {"invalidLbDhtbSwitchCount", uetAgg.invalidLbDhtbSwitchCount},
+                     {"invalidLbLastHopSwitchCount", uetAgg.invalidLbLastHopSwitchCount},
+                     {"lbEntropySwitchPerMs", switchPerMs},
+                     {"invalidLbSwitchPerMs", invalidSwitchPerMs},
+                     {"activeCccCount", uetAgg.activeCccCount},
+                     {"totalPdcCount", uetAgg.totalPdcCount}}},
+                {"hosts", uetHostsArray}};
+        }
     }
 
     // Export Jakiro statistics if JakiroTrafficControl is active on any host
@@ -343,6 +498,9 @@ OutputStats(boost::json::object& conf,
                                                          {"windowNs", smp.windowNs},
                                                          {"roceTxBps", smp.roceTxBps},
                                                          {"roceRxBps", smp.roceRxBps},
+                                                         {"uetDeliveredBytes", smp.uetDeliveredBytes},
+                                                         {"uetTrimWireBytes", smp.uetTrimWireBytes},
+                                                         {"uetDupBytes", smp.uetDupBytes},
                                                          {"tcpTxBps", smp.tcpTxBps},
                                                          {"tcpRxBps", smp.tcpRxBps}});
             }
@@ -596,7 +754,9 @@ ConstructSenderFlowStats(ApplicationContainer& apps, FlowStatsObjMap& mFlowStats
                     ? "TCP"
                     : ((app->GetProtoGroup() == DcbBaseApplication::ProtocolGroup::RoCEv2)
                            ? "RoCEv2"
-                           : "RAW_UDP");
+                           : ((app->GetProtoGroup() == DcbBaseApplication::ProtocolGroup::UET)
+                                  ? "UET"
+                                  : "RAW_UDP"));
             (*flowStatsObj)["protocolGroup"] = protoName;
             if (tgAppStats != nullptr)
             {

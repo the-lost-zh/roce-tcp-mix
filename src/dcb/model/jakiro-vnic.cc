@@ -111,14 +111,14 @@ DhtbDecision
 JakiroVnic::MeterRxPacket(const JakiroPktMeta& meta,
                           uint64_t nowNs,
                           TbTagColor* outLeafColor,
-                          TbTagColor* outRootColor)
+                          TbTagColor* outRootColor, bool markUetEcn)
 {
     DhtbDecision dec = m_dhtbMeter.MeterPacket(meta, nowNs, outLeafColor, outRootColor);
     if (dec == DhtbDecision::DROP)
     {
         m_stats.qosDropPkts++;
     }
-    else if (dec == DhtbDecision::MARK_ECN)
+    else if (dec == DhtbDecision::MARK_ECN && (!meta.isUet || markUetEcn))
     {
         m_stats.qosEcnMarkPkts++;
     }
@@ -220,6 +220,7 @@ JakiroVnic::RecordRxPacket(const JakiroPktMeta& meta)
         m_stats.roceRxPkts++;
         m_stats.roceRxBytes += meta.wireBytes;
         m_winRoceRxBytes += meta.wireBytes;
+        if (meta.isUet && meta.outerTrimmed) m_trimWire += meta.wireBytes;
     }
     else if (meta.streamClass == JakiroStreamClass::TCP)
     {
@@ -248,6 +249,10 @@ JakiroVnic::SampleThroughputWindow(uint64_t nowNs, uint64_t windowNs)
     s.roceRxBps = static_cast<double>(m_winRoceRxBytes) * scale;
     s.tcpTxBps = static_cast<double>(m_winTcpTxBytes) * scale;
     s.tcpRxBps = static_cast<double>(m_winTcpRxBytes) * scale;
+    s.uetDeliveredBytes = m_delivered;
+    s.uetTrimWireBytes = m_trimWire;
+    s.uetDupBytes = m_duplicate;
+    m_delivered = m_trimWire = m_duplicate = 0;
     m_samples.push_back(s);
 
     m_winRoceTxBytes = 0;

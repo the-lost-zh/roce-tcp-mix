@@ -85,6 +85,7 @@ struct JakiroThroughputSample
     uint64_t windowNs{0};
     double roceTxBps{0.0};
     double roceRxBps{0.0};
+    uint64_t uetDeliveredBytes{}, uetTrimWireBytes{}, uetDupBytes{};
     double tcpTxBps{0.0};
     double tcpRxBps{0.0};
 };
@@ -204,7 +205,7 @@ class alignas(64) JakiroVnic
     DhtbDecision MeterRxPacket(const JakiroPktMeta& meta,
                                uint64_t nowNs,
                                TbTagColor* outLeafColor = nullptr,
-                               TbTagColor* outRootColor = nullptr);
+                               TbTagColor* outRootColor = nullptr, bool markUetEcn = true);
 
     /**
      * M3 Pipeline Stage (2): RCFT lookup & RC QP quota check (dir: 0=TX, 1=RX).
@@ -236,6 +237,10 @@ class alignas(64) JakiroVnic
     }
 
     void RecordTxPacket(const JakiroPktMeta& meta);
+    void RecordUetDelivery(uint32_t bytes, bool duplicate)
+    {
+        (duplicate ? m_duplicate : m_delivered) += bytes;
+    }
     void RecordRxPacket(const JakiroPktMeta& meta);
 
     /**
@@ -272,6 +277,7 @@ class alignas(64) JakiroVnic
     // Windowed byte accumulators for time-series throughput curves
     uint64_t m_winRoceTxBytes{0};
     uint64_t m_winRoceRxBytes{0};
+    uint64_t m_delivered{}, m_trimWire{}, m_duplicate{};
     uint64_t m_winTcpTxBytes{0};
     uint64_t m_winTcpRxBytes{0};
     std::vector<JakiroThroughputSample> m_samples;
