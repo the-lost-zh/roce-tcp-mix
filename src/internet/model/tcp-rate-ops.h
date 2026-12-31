@@ -249,6 +249,7 @@ class TcpRateLinux : public TcpRateOps
     // Rate sample related variables
     TcpRateConnection m_rate;   //!< Rate information
     TcpRateSample m_rateSample; //!< Rate sample (continuously updated)
+    bool m_fixAckElapsedOrder{true}; //!< Upstream ns-3.40 bugfix: compute ackElapsed after updating m_priorTime
 
     TracedCallback<const TcpRateConnection&> m_rateTrace;   //!< Rate trace
     TracedCallback<const TcpRateSample&> m_rateSampleTrace; //!< Rate Sample trace

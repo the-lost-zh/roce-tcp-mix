@@ -127,6 +127,11 @@ UetL4Protocol::GetTypeId()
                           BooleanValue(false),
                           MakeBooleanAccessor(&UetL4Protocol::m_enableIdlePreCredit),
                           MakeBooleanChecker())
+            .AddAttribute("FixedBatchCreditCadence",
+                          "UE 1.1 §3.6.14.6: advance credit_timer by full k*MTU service period per tick",
+                          BooleanValue(true),
+                          MakeBooleanAccessor(&UetL4Protocol::m_fixedBatchCreditCadence),
+                          MakeBooleanChecker())
             .AddAttribute("RcccLinkRate",
                           "Optional override for RCCC receiver credit link rate (0bps = NIC wire rate)",
                           DataRateValue(DataRate("0bps")),
@@ -423,6 +428,7 @@ UetL4Protocol::GetOrCreateReceiver(Ipv4Address localDstIp, uint8_t tc, uint32_t 
     rxCfg.creditRate = m_creditRate;
     rxCfg.enableIdlePreCredit = m_enableIdlePreCredit;
     rxCfg.quantize256B = m_quantizeCredit256B;
+    rxCfg.fixedBatchCadence = m_fixedBatchCreditCadence;
 
     auto rx = std::make_shared<UetRcccReceiver>(rxCfg);
     rx->SetSendCreditCpCallback(

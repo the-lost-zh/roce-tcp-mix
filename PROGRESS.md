@@ -1,13 +1,13 @@
 # CoRCCC 研发与实验进度
 
-**2026-12-30（609-12，UTC+8） · Stage 0 与 Stage 1 复审修复及复测完成，停在 Stage 1。**
+**2026-12-31（609-12，UTC+8） · Stage 1 UE 1.1 规范对齐、ns-3.40 `TcpRateLinux` 上游缺陷修正与全量复测通过，停在 Stage 1。**
 
-项目为 `jakiro-ns3`，ns-3.40，CMake/Ninja，分支 `feat/jakiro`。本轮以 `57413362f` 为基线。复现实验请使用包含本轮 Stage 0 修复和 Stage 1 实现的版本。原始实验结果和 UE 规范 PDF 保留在本地。依据为合同、`DESIGN(CORCCC).md` 第 5.2 节、`AGENTS.md` 以及本地 `UE-Specification-1.1.pdf`。UE 细节以规范正文及表格为准。本轮验证协议行为与实验计量，不代表完整 UET 互操作认证。
+项目为 `jakiro-ns3`，ns-3.40，CMake/Ninja，分支 `feat/jakiro`。本轮以 `d65fe765c` 为基线。复现实验请使用包含本轮修复的版本。原始实验结果和 UE 规范 PDF 保留在本地。依据为合同、`DESIGN(CORCCC).md` 第 5.2 节、`AGENTS.md` 以及本地 `UE-Specification-1.1.pdf`。UE 细节以规范正文及表格为准。本轮验证协议行为与实验计量，不代表完整 UET 互操作认证。
 
 | 阶段 | 状态 | 本次结果 |
 | --- | --- | --- |
-| Stage 0 | 基线复测通过 | 100G 回归 21/21，3 项参考统计一致，800G/1.6T 共 20 个场景 |
-| Stage 1 | 实现修复，所列验证通过 | 54 项状态与负例检查，8 个冒烟、12 个诊断、5 个对照，全部通过数据检查 |
+| Stage 0 | 基线复测通过 | 100G 回归 21/21，3 项参考统计一致，800G/1.6T 共 20 个场景（含修正后 BBR 复测） |
+| Stage 1 | 规范修复与双口径复测通过 | 69 项状态/序列化/负例检查，8 个冒烟、12 个标准诊断（UE 1.1 §4.1）、5 个配对对照、4 个 512 KiB 提前 Trim 压力对照，全部通过数据复核 |
 | Stage 2 | 未启动 | 未实现 Enhanced DHTB、租户级 `credit_rate_iso` 或隔离控制 |
 | Stage 3 | 未启动 | FCT 优化及协同消融待后续评审 |
 | Stage 4 | 未启动 | 全规模、鲁棒性及超卖矩阵待后续评审 |
@@ -48,10 +48,10 @@
 | 场景 | RoCE | TCP | 峰值合计 | PFC 次数 | 交换机丢包 | 重传包 | 完成/总流 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `800g_m1_cubic_steady_10_100` | 481.49 | 316.47 | 1018.03 | 0 | 0 | 36297 | 0/110 |
-| `800g_m1_bbr_steady_10_100` | 481.21 | 319.99 | 1018.03 | 0 | 0 | 23958 | 0/110 |
+| `800g_m1_bbr_steady_10_100` | 481.24 | 320.0 | 1018.03 | 0 | 0 | 38533 | 0/110 |
 | `800g_m1_cubic_congested_10_100` | 800.0 | 0.0 | 800.35 | 0 | 0 | 185 | 0/110 |
 | `800g_m2_cubic_congested_10_100` | 8.09 | 791.91 | 800.21 | 0 | 1570 | 1936 | 0/110 |
-| `800g_m2_bbr_congested_10_100` | 8.09 | 791.91 | 800.21 | 0 | 1136 | 3404 | 0/110 |
+| `800g_m2_bbr_congested_10_100` | 8.09 | 791.91 | 800.21 | 0 | 3672 | 6580 | 0/110 |
 | `800g_m2_cubic_ecn_congested_10_100` | 121.34 | 678.66 | 800.65 | 0 | 514 | 880 | 0/110 |
 | `800g_m1_vpc2x_mixed_websearch` | 279.75 | 378.0 | 1002.42 | 0 | 0 | 8739 | 476/490 |
 | `800g_m1_cubic_mixed_websearch` | 800.0 | 0.0 | 800.61 | 0 | 0 | 210 | 303/490 |
@@ -64,7 +64,7 @@
 | `800g_m1_cubic_congested_10_100_eta098` | 471.71 | 313.6 | 800.35 | 0 | 2427 | 7030 | 0/110 |
 | `800g_m1_cubic_congested_10_100_matched` | 800.0 | 0.0 | 800.35 | 0 | 0 | 185 | 0/110 |
 | `800g_m2_cubic_congested_10_100_eta098` | 124.17 | 659.83 | 800.21 | 0 | 1127 | 6188 | 0/110 |
-| `800g_m2_bbr_congested_10_100_eta098` | 8.09 | 775.9 | 800.21 | 0 | 1034 | 8932 | 0/110 |
+| `800g_m2_bbr_congested_10_100_eta098` | 8.09 | 775.9 | 800.21 | 0 | 3458 | 11569 | 0/110 |
 | `800g_m1_cubic_mixed_websearch_matched` | 800.0 | 0.0 | 800.61 | 0 | 0 | 210 | 303/490 |
 | `800g_m2_cubic_mixed_websearch_eta098` | 266.12 | 448.19 | 800.55 | 0 | 88 | 1217 | 478/490 |
 
@@ -85,6 +85,18 @@
 
 η 对照固定根桶 401,408 B、叶桶 100,352 B，固定每流字节量、负载、拓扑、阈值、种子与 TCP 类型。只将接收 VM 上限从 800 降为 784 Gbps，Mode 1 Cubic 的交换机丢包从 0 变为 2,427，Mode 2 Cubic 的 RoCE 均值从 8.09 变为 124.17 Gbps，BBR 下仍为 8.09 Gbps。撤回“100% 由单一因素导致”的结论，未独立改变重传策略。上游 WDRR 的分组和 MMU 记账疑点按 `AGENTS.md` 约束保留，不修改调度器，旧 DRR 探索数值不作为验收依据。
 ## Stage 1 · UE 1.1 拥塞控制与多路径诊断
+
+### 2026-12-31 · UE 1.1 规范对齐、`TcpRateLinux` 上游缺陷修正与双口径复测
+
+针对 `d65fe765c` 的深度诊断与 33 组隔离 A/B 闭环对照，确认并落实以下 5 项修复（全部附带单测回归，且保留属性开关便于复现对比）：
+
+| 项目 | 代码位置与开关 | 修复内容及验证 |
+| --- | --- | --- |
+| 外层 IPv4 截断长度（UE 1.1 §4.1） | `src/dcb/model/dcb-traffic-control.cc` (`TryTrimPacket`) | Trim 后显式调用 `newIpHdr.SetPayloadSize(keepBytes)`，直连与 VXLAN 截断包外层 IP 总长与实际线长精确一致（`72/72 B`、`122/122 B`），且不改动 UDP 头以保留原 UDP Length（UE 1.1 §4.1.3）。 |
+| Trim 后 CSIG 冻结与 UDP 保长（UE 1.1 §4.2.4.1.8） | `src/dcb/model/dcb-traffic-control.cc` (`UpdateInbandCsig` / 出队 CSIG 路径) | 对已携带 `IsTrimmed()` 标记的报文直接冻结 CSIG（后续跳不再改写 `csigDelayNs` 也不误记 `m_csigMarkedPkts`），同时避免重序列化 UDP 破坏原长（探针验证 `UDP 4148/4148`、`4198/4148`，`CSIG 100→100 ns`）。 |
+| 已 Trim 报文免除交换机新增 ECN（UE 1.1 §4.1.1） | `src/dcb/model/fifo-queue-disc-ecn.cc` (`DoDequeue`) | 在队列出队打标前显式排除外层已 Trim DSCP 或携带 `IsTrimmed()` 标签的报文，单测覆盖纯 DSCP 与元数据两条路径。 |
+| RCCC 接收端 `k×MTU` 发证节拍（UE 1.1 §3.6.14.6） | `src/dcb/model/uet-rccc.{h,cc}`, `uet-l4-protocol.{h,cc}` (`FixedBatchCreditCadence`, 默认 `true`) | `OnCreditTimer` 按整批 `k×MTU`（256 B 量化对齐）推进服务时钟，消除小额增量触发的近 1 CP/包现象；Mode 1 Credit CP 从 `135,251` 降至 `35,487`（**-73.8%**）。保留 `FixedBatchCreditCadence=false` 供消融。 |
+| ns-3.40 上游 `TcpRateLinux::SkbDelivered` 采样缺陷 | `src/internet/model/tcp-rate-ops.{h,cc}` (`FixAckElapsedOrder`, 默认 `true`) | **非主机 TCP CC 算法改动**：修复 ns-3.40 第 186–188 行违背同文件第 93–96 行 Linux `tcp_rate.c` 注释的赋值次序错误（先更新 `m_priorTime = skbInfo.m_deliveredTime` 再算 `m_ackElapsed = Now() - m_priorTime`）。该上游缺陷此前导致 18 ms Mode 2 B 组 BBR 被假锁死在 `13.7 Gbps`；修正后恢复真实 Linux BBR 行为，且 Stage 0 全部 BBR 稳态份额（`481.24:320.0`、`8.09:791.91`、`8.09:775.9`）与 100G 回归逐字段不变。 |
 
 ### 2026-12-30 · 边界复核
 
@@ -121,80 +133,89 @@
 | 3.6.12–14，设计文档 5.2 | `uet-pcm-load-balancer.*` 分开记录反馈惩罚、自然轮转、反馈强制变化的实际 UDP 源端口及首台叶交换机实测出口变化。来源标签只用于诊断，决策只读协议事件。`jakiro-vnic.*` 按采样窗口分别输出线长、Trim 头、重复载荷和去重后的新交付量。 |
 
 
-**专项检查共 54 项。** 800G、CreditRate=0.1、k=4、测试名义 MTU 4,096 B，首个 1 µs 的分片请求授信从 81,920 B 降至 20,480 B，一次请求为 16,384 B，均低于 10,000 B 加一次允许突发 16,384 B。1.6T、双源降速和已挂定时器的降速检查亦通过。RTO 后迟到 ACK 使待重传和在途量归零。缺失观测、错配配置、提前停止导致的 0/1 完成均被拒绝。接收窗口为 65,536 个 PSN，区间端点合并避免按包扫描，哈希查找是平均 O(1)，不作最坏情况硬件时延保证。
+**专项检查共 69 项**（含 `stage1_state_tests.cc` 66 项断言与 `test_stage1_state.py` 3 项负例拒绝；新增直连/VXLAN Trim 线级序列化与 CSIG 冻结、已 Trim 包 ECN 排除、`k×MTU` 批量合并及 `TcpRateLinux::FixAckElapsedOrder` 正反开关单测）。`TestExpiredRemainder` 在 `k×MTU` 固定节拍（`16384 B / 560 Gbps = 234.1 ns`）下同时断言 100 ns 未过期与 300 ns 已过期清零。800G、CreditRate=0.1、k=4、测试名义 MTU 4,096 B 下的分片/整批授信、1.6T、双源降速和已挂定时器的降速检查均通过。接收窗口为 65,536 个 PSN，区间端点合并避免按包扫描，哈希查找是平均 O(1)，不作最坏情况硬件时延保证。
 
 ### 8 组冒烟
 
 各组须满足预期流数及 CCC 数、逐流确认、供给等于确认等于去重交付、交换机 Trim 等于接收 Trim 等于 NACK 等于重传，以及无残余重传、RTO、信用超时或交换机丢包。通过时返回 0，断言失败返回非零。速率均为 Gbps，活跃窗口取 50 µs 样本内总速率至少 1 Gbps，FCT 列按总载荷除以首发至最后完成时间计算。
 
-| 场景 | 完成/总流 | CCC | 守恒字节 | Trim | 活跃窗线速 | 活跃窗载荷 | 按完成时间的载荷速率 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `smoke_rccc_single` | 1/1 | 1 | 40000000 | 0 | 734.72 | 711.1111 | 759.3483 |
-| `smoke_rccc_dual_ccc_agg` | 5/5 | 2 | 80000000 | 286 | 778.31 | 752.9412 | 756.5012 |
-| `smoke_rccc_trim_recovery` | 4/4 | 4 | 80000000 | 796 | 778.96 | 752.9412 | 756.3233 |
-| `smoke_nscc_standalone` | 4/4 | 4 | 80000000 | 2252 | 780.82 | 752.9412 | 756.5262 |
-| `smoke_nscc_rccc_joint` | 4/4 | 4 | 80000000 | 770 | 778.93 | 752.9412 | 758.5877 |
-| `smoke_rccc_1600g_mtu256` | 1/1 | 1 | 4000123 | 0 | 980.04 | 640.0197 | 828.3114 |
-| `smoke_rccc_matched` | 4/4 | 4 | 80000000 | 765 | 778.92 | 752.9412 | 759.2123 |
-| `smoke_rod_binding` | 5/5 | 5 | 80000000 | 216 | 778.22 | 752.9412 | 766.2569 |
+| 场景 | 完成/总流 | CCC | 守恒字节 | Trim | Credit CP | 活跃窗线速 | 活跃窗载荷 | 按完成时间的载荷速率 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `smoke_rccc_single` | 1/1 | 1 | 40000000 | 0 | 2378 | 734.72 | 711.1111 | 759.1087 |
+| `smoke_rccc_dual_ccc_agg` | 5/5 | 2 | 80000000 | 278 | 4823 | 778.30 | 752.9412 | 758.9053 |
+| `smoke_rccc_trim_recovery` | 4/4 | 4 | 80000000 | 781 | 4883 | 778.94 | 752.9412 | 757.2701 |
+| `smoke_nscc_standalone` | 4/4 | 4 | 80000000 | 2252 | 0 | 780.82 | 752.9412 | 756.5262 |
+| `smoke_nscc_rccc_joint` | 4/4 | 4 | 80000000 | 754 | 4871 | 778.91 | 752.9412 | 759.4979 |
+| `smoke_rccc_1600g_mtu256` | 1/1 | 1 | 4000123 | 0 | 2732 | 980.04 | 640.0197 | 828.1828 |
+| `smoke_rccc_matched` | 4/4 | 4 | 80000000 | 745 | 4876 | 778.90 | 752.9412 | 759.9154 |
+| `smoke_rod_binding` | 5/5 | 5 | 80000000 | 163 | 4822 | 778.15 | 752.9412 | 766.3533 |
 
-单流的 734.72、711.11 和 759.35 Gbps 来自不同计量口径。1.6T 小包场景含 15,626 个包和 123 B 尾包，6,125,259 B 线长恰好等于 4,000,123 B 载荷加每包 136 B。该项检查短流字节核算，不能用作 1.6T 饱和吞吐结论。
+单流的 734.72、711.11 和 759.11 Gbps 来自不同计量口径。1.6T 小包场景含 15,626 个包和 123 B 尾包，6,125,259 B 线长恰好等于 4,000,123 B 载荷加每包 136 B。该项检查短流字节核算，不能用作 1.6T 饱和吞吐结论。
 
-四源对照统一 Trim 阈值 256 KiB、非量化 CSIG，除拥塞控制模式和输出路径外配置相同。RCCC、NSCC、联合模式 Trim 分别为 765、2,252、770，NSCC/RCCC 约 2.94×。撤回旧版 13.8× 结论。
+四源对照统一 Trim 阈值 256 KiB、非量化 CSIG，除拥塞控制模式和输出路径外配置相同。RCCC、NSCC、联合模式 Trim 分别为 745、2,252、754，NSCC/RCCC 约 3.02×。
 
-### 12 组诊断与 5 组对照
+### 12 组标准诊断（UE 1.1 §4.1）、5 组配对对照与 4 组 512 KiB 提前 Trim 压力对照
 
-四主机 Leaf-Spine，800G，VM 上限 784 Gbps，4 条 UET 长流与 20 条 TCP 长流，种子 42。A 组关闭 DHTB，B 组沿用朴素 Jakiro。`control_noce` 相对对应 B 组仅关闭本地 UET 标记，TCP 丢包策略、PCM 算法与末跳配置不变。`control_single_port` 仅将熵端口数设为 1。未使用每 VM 信用调节。
+四主机 Leaf-Spine，800G，VM 上限 784 Gbps，4 条 UET 长流与 20 条 TCP 长流，种子 42。**标准诊断与配对对照均采用 UE 1.1 §4.1 规范交换机配置（`trimThreshBytes = 0`，仅在 MMU 共享缓存准入失败时触发 Trim）；同时保留 4 组 `stress_earlytrim512k_*`（`trimThreshBytes = 512 KiB`）作为提前 Trim 极端压力对照。** A 组关闭 DHTB，B 组沿用朴素 Jakiro。`control_noce` 相对对应 B 组仅关闭本地 UET 标记，TCP 丢包策略、PCM 算法与末跳配置不变。`control_single_port` 仅将熵端口数设为 1。未使用每 VM 信用调节。
 
-速率与线速 CV 统计业务开始后 (1.0, 5.9] ms 的 98 个 50 µs 窗，包含零载荷窗口。单位 Gbps，TCP 为线速。Trim、惩罚和切换计数覆盖整段 6 ms。受限于截止时间，诊断只验证确认量 ≤ 去重交付 ≤ 提供量，`byte_conserved` 记为 N/A。下表的“本地端口/出口”分别是仅由本地 CE 引起的强制换端口次数和可观测的首叶换出口次数。端口与出口两列均不含自然轮转。
+速率与线速 CV 统计业务开始后 (1.0, 5.9] ms 的 98 个 50 µs 窗，包含零载荷窗口。单位 Gbps，TCP 为线速。Trim、CP、惩罚和切换计数覆盖整段 6 ms。受限于截止时间，诊断只验证确认量 ≤ 去重交付 ≤ 提供量，`byte_conserved` 记为 N/A。下表的“本地端口/出口”分别是仅由本地 CE 引起的强制换端口次数和可观测的首叶换出口次数（不含自然轮转）。
 
-| 场景 | UET 线速 | 有效载荷 | Trim 线速 | 线速 CV | TCP | Trim 包 | 惩罚 | 强制换端口 | 换出口 | 本地端口/出口 |
+| 场景 | UET 线速 | 有效载荷 | Trim 线速 | 线速 CV | TCP | Trim 包 | Credit CP | 惩罚 | 强制换端口 | 本地端口/出口 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `diag_grpA_m1_rccc_cubic` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 0 | 0 | 0 | 0/0 |
-| `diag_grpB_m1_rccc_cubic` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 56399 | 275 | 156 | 275/156 |
-| `diag_grpB_m1_nsccrccc_cubic` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 56399 | 275 | 156 | 275/156 |
-| `diag_grpA_m1_rccc_bbr` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 0 | 0 | 0 | 0/0 |
-| `diag_grpB_m1_rccc_bbr` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 56399 | 275 | 156 | 275/156 |
-| `diag_grpA_m2_rccc_cubic` | 25.71 | 0.0 | 25.7094 | 0.0203 | 774.29 | 141214 | 16092 | 112 | 70 | 0/0 |
-| `diag_grpB_m2_rccc_cubic` | 459.46 | 433.8349 | 11.2173 | 0.1975 | 326.76 | 65946 | 3240 | 174 | 89 | 172/88 |
-| `diag_grpB_m2_nsccrccc_cubic` | 480.67 | 455.2946 | 10.2536 | 0.0545 | 308.35 | 61802 | 2290 | 134 | 71 | 134/71 |
-| `diag_grpA_m2_rccc_bbr` | 25.71 | 0.0 | 25.7083 | 0.0023 | 774.29 | 140684 | 0 | 0 | 0 | 0/0 |
-| `diag_grpB_m2_rccc_bbr` | 301.74 | 276.047 | 16.5276 | 0.8037 | 486.85 | 97280 | 5773 | 160 | 88 | 153/81 |
-| `diag_grpA_m2_nscc_cubic` | 0.13 | 0.0 | 0.1332 | 0.0535 | 799.87 | 1028 | 0 | 0 | 0 | 0/0 |
-| `diag_grpB_m2_nscc_cubic` | 401.91 | 388.5817 | 0.4281 | 0.4081 | 381.76 | 2367 | 2826 | 115 | 63 | 115/63 |
-| `control_noce_m1_rccc_cubic` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 0 | 0 | 0 | 0/0 |
-| `control_noce_m1_rccc_bbr` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 0 | 0 | 0 | 0/0 |
-| `control_noce_m2_rccc_cubic` | 429.23 | 403.5279 | 12.3053 | 0.2975 | 358.13 | 71859 | 357 | 9 | 6 | 0/0 |
-| `control_noce_m2_rccc_bbr` | 303.66 | 277.973 | 16.457 | 0.8113 | 484.33 | 96818 | 34 | 7 | 7 | 0/0 |
-| `control_single_port` | 800.0 | 774.2945 | 0.0 | 0.0004 | 0.0 | 0 | 56399 | 0 | 0 | 0/0 |
+| `diag_grpA_m1_rccc_cubic` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 0 | 0 | 0/0 |
+| `diag_grpB_m1_rccc_cubic` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 56399 | 295 | 295/157 |
+| `diag_grpB_m1_nsccrccc_cubic` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 56399 | 295 | 295/157 |
+| `diag_grpA_m1_rccc_bbr` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 0 | 0 | 0/0 |
+| `diag_grpB_m1_rccc_bbr` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 56399 | 295 | 295/157 |
+| `diag_grpA_m2_rccc_cubic` | 404.84 | 389.8188 | 2.0787 | 0.5128 | 395.15 | 10444 | 27346 | 0 | 0 | 0/0 |
+| `diag_grpB_m2_rccc_cubic` | 477.76 | 462.4100 | 0.0 | 0.1485 | 318.08 | 0 | 33818 | 4059 | 201 | 201/95 |
+| `diag_grpB_m2_nsccrccc_cubic` | 450.04 | 435.5737 | 0.0 | 0.1372 | 335.17 | 0 | 27160 | 2028 | 87 | 87/47 |
+| `diag_grpA_m2_rccc_bbr` | 402.91 | 389.9593 | 0.0 | 0.0053 | 397.10 | 0 | 35283 | 0 | 0 | 0/0 |
+| `diag_grpB_m2_rccc_bbr` | 429.45 | 415.6520 | 0.0 | 0.0146 | 354.55 | 0 | 35335 | 0 | 0 | 0/0 |
+| `diag_grpA_m2_nscc_cubic` | 101.38 | 97.9496 | 0.1814 | 0.7187 | 698.61 | 821 | 0 | 0 | 0 | 0/0 |
+| `diag_grpB_m2_nscc_cubic` | 460.38 | 445.5846 | 0.0 | 0.1237 | 327.36 | 0 | 0 | 2320 | 128 | 128/59 |
+| `control_noce_m1_rccc_cubic` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 0 | 0 | 0/0 |
+| `control_noce_m1_rccc_bbr` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 0 | 0 | 0/0 |
+| `control_noce_m2_rccc_cubic` | 462.48 | 447.4036 | 0.2207 | 0.2558 | 324.32 | 994 | 31167 | 341 | 2 | 0/0 |
+| `control_noce_m2_rccc_bbr` | 429.45 | 415.6520 | 0.0 | 0.0146 | 354.55 | 0 | 35335 | 0 | 0 | 0/0 |
+| `control_single_port` | 800.00 | 774.2878 | 0.0 | 0.0004 | 0.00 | 0 | 35487 | 56400 | 0 | 0/0 |
+| `stress_earlytrim512k_grpA_m2_rccc_cubic` | 25.71 | 0.0000 | 25.7068 | 0.0160 | 774.30 | 141323 | 35484 | 16244 | 205 | 0/0 |
+| `stress_earlytrim512k_grpA_m2_rccc_bbr` | 25.71 | 0.0000 | 25.7090 | 0.0022 | 774.29 | 140723 | 35479 | 0 | 0 | 0/0 |
+| `stress_earlytrim512k_grpB_m2_rccc_cubic` | 461.68 | 436.0083 | 11.1984 | 0.1647 | 328.18 | 65656 | 35250 | 2465 | 162 | 161/80 |
+| `stress_earlytrim512k_grpB_m2_rccc_bbr` | 26.30 | 0.5952 | 25.6872 | 0.1404 | 757.70 | 140629 | 35468 | 0 | 0 | 0/0 |
 
-- **Mode 1** 的 B 组 RCCC/Cubic 有 56,438 次本地 CE、56,399 次惩罚、275 次强制换源端口及 156 次首叶出口变化。单端口对照仍有 56,399 次惩罚，但端口和出口变化均为 0。关闭本地 CE 后三项均为 0。A、B 两组 TCP 稳态线速均为 0，严格优先级下的饥饿仍存在。
-- **Mode 2** 的 A 组 RCCC 在 Cubic 和 BBR 下约 25.71 Gbps 均来自 Trim 头，稳态新增载荷为 0。B 组有效吞吐分别为 433.83 和 276.05 Gbps，关闭本地 CE 后为 403.53 和 277.97 Gbps。B 组 UET 线速 CV 为 0.1975、0.8037，关闭后为 0.2975、0.8113。单种子结果支持本地标记增加无效换路，不能证明它单独造成吞吐振荡。
-- 所有诊断的未解析换路与信用超时均为 0。首叶出口由本拓扑的固定 PerFlow ECMP 映射观测，不外推为任意网络的完整逐跳路径。原始时序和诊断 CSV 另列自然轮转、重复包、在途及重传数据。
+- **Mode 1**：严格优先级 + 满速 RCCC 使 A/B 两组 TCP 稳态均为 `0.00 Gbps` 饥饿；B 组朴素 DHTB 对超限 UET 产生 `56,438` 次本地 CE、`56,399` 次惩罚、`295` 次强制换源端口及 `157` 次首叶无效换出口，但无任何限速效果。关闭本地 CE 或锁定单端口后无效换路归零，TCP 仍完全饥饿。
+- **Mode 2（UE 1.1 §4.1 标准 MMU 溢出 Trim）**：
+  - **A 组裸跑**：无隔离机制。UET vs BBR 约 50:50（`402.91 : 397.10`）；UET vs Cubic 为 `404.84 : 395.15`，伴随剧烈队列锯齿（CV `0.5128`）、`10,444` 次 Trim 与 `3,205` 次交换机丢包；独立 NSCC 被 Cubic 压制至 `101.38 : 698.61`。
+  - **B 组朴素 Jakiro + 真实 Linux BBR**：修正 `TcpRateLinux` 缺陷后，20 条真实 BBR 在共享队列中使 UET 仅拿到 `429.45 Gbps`（低于 `470.4 Gbps` 配额），BBR 借 Work-conserving 根桶稳态超占至 `354.55 Gbps`（超出 `313.6 Gbps` 目标 **+13.1%**，实得 54.8%:45.2%，18 ms 长测全程维持 `428.8 : 355.3`）；DHTB 仅丢弃超出 784G 上限的 `2,787` 包（18 ms 为 `8,557` 包），无力把 BBR 压回 40%。
+  - **B 组朴素 Jakiro + Cubic**：虽均值接近 60:40（`477.76 : 318.08`），仍触发 `4,009` 次本地 CE 与 `201/95` 次无效换端口/出口，线速 CV `0.1485`（10 µs 窗 `0.2065`）。
+- **Mode 2（512 KiB 提前 Trim 极端压力对照）**：
+  - **A 组**：队列常驻 512 KiB 以上导致 UET 在 Cubic 和 BBR 下均落入持续 Trim 重传循环，稳态有效载荷 `0.00 Gbps`（`25.71 Gbps` 纯 Trim 头）。
+  - **B 组 + 真实 Linux BBR**：此前未修 `TcpRateLinux` 时 BBR 假掉速至 `13.7 Gbps`；修复后呈现 **提前 Trim + Work-conserving DHTB + 真实 BBR 正反馈死锁**——UET 被截断为 `25.7 Gbps` 报文头，DHTB 误判 UET 空闲而将剩余 `758 Gbps` 全配给 BBR，仅丢 2.1% 超限包，真实 BBR 无视 2.1% 丢包稳态占满 `757.70 Gbps`，把 UET 永久锁死在 **`0.60 Gbps`** 有效载荷（18 ms 三种子 42/43/44 分别为 `0.01~1.85 Gbps`）。
+- 所有诊断的未解析换路与信用超时均为 0。首叶出口由本拓扑的固定 PerFlow ECMP 映射观测，不外推为任意网络的完整逐跳路径。
 
 ### 10 µs 采样复核
 
-在 8 组 RCCC 本地 ECN 开关配对实验中，额外按 10 µs 采样，接近该拓扑四跳往返的 8 µs 传播时延。每组 490 个窗口，逐五窗合并后，载荷、Trim 和重复字节与主实验 98 个窗口逐项相等，传输层汇总计数也全部一致。Mode 2 Cubic 的线速 CV 在开启和关闭本地标记时分别为 0.2429 和 0.3330，BBR 分别为 0.8082 和 0.8161。Mode 1 四组均为 0.0019。短窗复核支持前述判断。
+在 8 组标准配置（UE 1.1 §4.1）RCCC 本地 ECN 开关配对实验中，额外按 10 µs 采样，接近该拓扑四跳往返的 8 µs 传播时延。每组 490 个窗口，逐五窗合并后，载荷、Trim 和重复字节与主实验 98 个窗口逐项相等，传输层汇总计数全部一致。Mode 1 四组线速 CV 均为 `0.0019`；Mode 2 Cubic 开启/关闭本地 CE 分别为 `0.2065` / `0.3015`；Mode 2 BBR 两组均为 `0.0286`。
 
 ## 复现与证据
 
 在项目根目录执行。测试专用 C++ 翻译单元使用 `-fno-access-control` 直接校验内部状态，仿真目标沿用项目构建设置。
 
 ```bash
-CCACHE_DIR="$PWD/../.ccache" ./ns3 build rdma-simulator -j 6
+CCACHE_DIR="$PWD/../.ccache" ./ns3 build rdma-simulator -j 16
 python3 scripts/stage0_eval.py export-configs
-python3 scripts/stage0_eval.py suite --jobs 8
+python3 scripts/stage0_eval.py suite --jobs 20
 python3 scripts/test_stage1_state.py
-python3 scripts/stage1_eval.py --jobs 8
-python3 scripts/test_stage01_results.py
+python3 scripts/stage1_eval.py --jobs 24
+python3 scripts/test_stage01_results.py --reference-stage0 output/review-s01-ihgQyShn/before/stage0-baseline
 python3 scripts/stage1_sampling.py --jobs 8
 ```
 
 - Stage 0 的 `output/stage0-baseline/` 保存 `summary.csv`、`throughput_timeseries.csv`、`fct_buckets.csv`、`plots/`、`configs/`、`raw/` 和 `regression-100g/`。仅重算用 `python3 scripts/stage0_eval.py suite --which stage0-800g --analyze-only`。
-- Stage 1 的 `config/stage1-corccc/` 保存 25 个配置。`output/stage1-uet/` 保存原始 JSON、`stage1_summary.csv`、`stage1_timeseries.csv` 和 `stage1_diag_plots.png`。仅重算用 `python3 scripts/stage1_eval.py --reanalyze`。
-- 10 µs 补充实验的独立配置、原始 JSON、summary.csv 与 timeseries.csv 见 output/stage1-uet/fine-10us/，日志为 sampling.log。
-- 本轮构建、回归、矩阵与独立复核日志见 `output/s01-boundary-73zARvnF/` 下的 `build.log`、`stage0.log`、`stage1.log`、`state.log` 和 `audit.log`。独立复核还使用 `--reference-stage0 output/review-s01-ihgQyShn/before/stage0-baseline`。旧版文件仅供前后比较。
-- 复核脚本对全部 45 组配置及原始 JSON 做一致性校验，重新计算每组链路字节、去重载荷、Trim 与重复字节，对照全部 98 个稳态窗口，并校验单变量配置。
+- Stage 1 的 `config/stage1-corccc/` 保存 29 个配置（8 冒烟 + 12 标准诊断 + 5 配对对照 + 4 组 512 KiB 提前 Trim 压力对照）。`output/stage1-uet/` 保存原始 JSON、`stage1_summary.csv`、`stage1_timeseries.csv` 和 `stage1_diag_plots.png`。仅重算用 `python3 scripts/stage1_eval.py --reanalyze`。
+- 10 µs 补充实验的独立配置、原始 JSON、`summary.csv` 与 `timeseries.csv` 见 `output/stage1-uet/fine-10us/`。
+- 复核脚本对全部 49 组配置（Stage 0 20 组 + Stage 1 29 组）及原始 JSON 做一致性校验，重新计算每组链路字节、去重载荷、Trim 与重复字节，对照全部 98 个稳态窗口，并校验全部配对单变量配置。
 
 ### 能力边界
 

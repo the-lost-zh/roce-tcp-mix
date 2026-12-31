@@ -356,23 +356,28 @@ DcbTrafficControl::EgressProcess(uint32_t outPort, uint32_t priority, Ptr<Packet
         packet->ReplacePacketTag(data);
     }
     // UE 1.1 §4.2.9.3: SOP egress timestamping -> max(Delay) CSIG update
+    // UE 1.1 §4.2.4.1.8: Freeze CSIG once a packet has been trimmed.
     if (m_enableCsig)
     {
         CsigIngressTimeTag tsTag;
         if (packet->RemovePacketTag(tsTag))
         {
-            uint64_t nowNs = static_cast<uint64_t>(Simulator::Now().GetNanoSeconds());
-            uint64_t rawDelay = (nowNs >= tsTag.GetIngressTimeNs())
-                                    ? (nowNs - tsTag.GetIngressTimeNs())
-                                    : 0ULL;
-            uint32_t hopDelayNs =
-                (rawDelay > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(rawDelay);
-            uint32_t csigValNs = UetCsigCodec::ApplyMode(hopDelayNs, m_csigQuantized);
-            UpdateInbandCsig(packet, csigValNs);
-            ++m_csigMarkedPkts;
-            if (csigValNs > m_csigMaxDelayNs)
+            UetSwitchMetaTag csigMeta;
+            if (packet->PeekPacketTag(csigMeta) && !csigMeta.IsTrimmed())
             {
-                m_csigMaxDelayNs = csigValNs;
+                uint64_t nowNs = static_cast<uint64_t>(Simulator::Now().GetNanoSeconds());
+                uint64_t rawDelay = (nowNs >= tsTag.GetIngressTimeNs())
+                                        ? (nowNs - tsTag.GetIngressTimeNs())
+                                        : 0ULL;
+                uint32_t hopDelayNs =
+                    (rawDelay > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(rawDelay);
+                uint32_t csigValNs = UetCsigCodec::ApplyMode(hopDelayNs, m_csigQuantized);
+                UpdateInbandCsig(packet, csigValNs);
+                ++m_csigMarkedPkts;
+                if (csigValNs > m_csigMaxDelayNs)
+                {
+                    m_csigMaxDelayNs = csigValNs;
+                }
             }
         }
     }
@@ -468,6 +473,9 @@ DcbTrafficControl::TryTrimPacket(Ptr<Ipv4QueueDiscItem> ipv4Item,
     trimmedPkt->ReplacePacketTag(metaTag);
 
     Ipv4Header newIpHdr = ipv4Item->GetHeader();
+    // UE 1.1 §4.1: Outer IPv4 total length must reflect the trimmed packet length.
+    // UdpHeader is intentionally untouched so original UDP length is preserved (§4.1.3).
+    newIpHdr.SetPayloadSize(keepBytes);
     uint8_t ecnBits = static_cast<uint8_t>(newIpHdr.GetTos() & 0x03u);
     uint8_t trimmedDscp = UetHeader::MakeTrimmedDscp(trimPrio, isLastHop);
     newIpHdr.SetTos(static_cast<uint8_t>((trimmedDscp << 2) | ecnBits));
@@ -482,8 +490,9 @@ void
 DcbTrafficControl::UpdateInbandCsig(Ptr<Packet> l4Packet, uint32_t hopDelayNs) const
 {
     UetSwitchMetaTag metaTag;
-    // Only DATA carries this forward telemetry context. Never touch reflected ACK/NACK.
-    if (!l4Packet->PeekPacketTag(metaTag))
+    // Only untrimmed DATA carries mutable forward CSIG context.
+    // Never touch reflected ACK/NACK or freeze-violate already-trimmed packets (UE 1.1 §4.2.4.1.8).
+    if (!l4Packet->PeekPacketTag(metaTag) || metaTag.IsTrimmed())
     {
         return;
     }

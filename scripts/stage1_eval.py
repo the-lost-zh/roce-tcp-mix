@@ -455,7 +455,8 @@ def build_all_cases():
             tcp_cc=tcp_cc,
             enable_dhtb=en_dhtb,
             enable_trim=True,
-            trim_thresh_bytes=524288,  # 512 KB
+            # UE 1.1 §4.1: standard switch trims only upon buffer admission failure (MMU overflow).
+            trim_thresh_bytes=0,
             enable_csig=True,
             csig_quantized=False,
             run_s=0.006,
@@ -501,6 +502,16 @@ def build_all_cases():
             c["jakiroConfig"]["markUetEcn"] = False
     c = clone("diag_grpB_m1_rccc_cubic","control_single_port","Control_SinglePort")
     c["defaultConfig"]["UetL4Protocol"]["LbEntropyCount"] = 1
+    # Early-Trim (512 KiB) extreme stress controls: paired against standard UE 1.1 §4.1 MMU-overflow Trim
+    for src in (
+        "diag_grpA_m2_rccc_cubic",
+        "diag_grpA_m2_rccc_bbr",
+        "diag_grpB_m2_rccc_cubic",
+        "diag_grpB_m2_rccc_bbr",
+    ):
+        stress_name = src.replace("diag_", "stress_earlytrim512k_")
+        c = clone(src, stress_name, "Stress_EarlyTrim512K")
+        c["uetSwitchConfig"]["trimThreshBytes"] = 524288
     return cases
 
 
@@ -719,8 +730,8 @@ def generate_plots(rows, ts_rows):
         ax.legend(fontsize=8, loc="upper right")
 
     plot_ts(axes[0, 0], "diag_grpB_m1_nsccrccc_cubic", "Mode 1: Naive Jakiro + NSCC+RCCC vs Cubic")
-    plot_ts(axes[0, 1], "diag_grpB_m2_rccc_bbr", "Mode 2 Shared Lossy: Naive Jakiro + RCCC vs BBR")
-    plot_ts(axes[1, 0], "diag_grpA_m2_rccc_cubic", "Mode 2 Shared Lossy: Bare UET RCCC vs Cubic")
+    plot_ts(axes[0, 1], "diag_grpB_m2_rccc_bbr", "Mode 2 (UE 1.1 MMU Trim): Naive Jakiro + RCCC vs BBR")
+    plot_ts(axes[1, 0], "stress_earlytrim512k_grpB_m2_rccc_bbr", "Mode 2 (Early Trim 512KiB Stress): Naive Jakiro + RCCC vs BBR")
 
     # Bottom-right: Valid vs Invalid LB Entropy Switches across Group A vs Group B
     ax = axes[1, 1]

@@ -3,12 +3,20 @@
 #include "ns3/jakiro-traffic-control.h"
 #include "ns3/rocev2-socket.h"
 #include "ns3/dcb-traffic-control.h"
+#include "ns3/fifo-queue-disc-ecn.h"
+#include "ns3/ipv4-queue-disc-item.h"
+#include "ns3/drop-tail-queue.h"
+#include "ns3/tcp-rate-ops.h"
+#include "ns3/boolean.h"
+#include "ns3/global-value.h"
+#include "ns3/string.h"
 #include "ns3/udp-header.h"
 #include "ns3/ethernet-header.h"
 #include "ns3/vxlan-header.h"
 #include "ns3/simulator.h"
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 using namespace ns3;
 static void Check(bool condition, const char* label)
 {
@@ -295,10 +303,14 @@ void TestTrimIgnore()
 void TestExpiredRemainder()
 {
     UetRcccReceiverConfig cfg;
-    cfg.creditRate = 0.7; // 4096 B / 560 Gb/s leaves a nonzero fractional picosecond.
+    cfg.creditRate = 0.7; // 16384 B / 560 Gb/s = 234.057 ns (leaves a nonzero fractional ps).
     UetRcccReceiver rx(cfg);
     rx.OnRx(Ipv4Address(1), 1, 0, 4096, false);
     Simulator::Schedule(NanoSeconds(100), [&] {
+        auto now = static_cast<uint64_t>(Simulator::Now().GetPicoSeconds());
+        Check(rx.m_nextGrantPs > now, "k*MTU fixed cadence active at 100 ns");
+    });
+    Simulator::Schedule(NanoSeconds(300), [&] {
         auto now = static_cast<uint64_t>(Simulator::Now().GetPicoSeconds());
         Check(rx.m_serviceRemainder && rx.m_nextGrantPs < now, "fractional grant has expired");
         rx.SetCreditRate(0.001);
@@ -308,6 +320,217 @@ void TestExpiredRemainder()
     Simulator::Run();
     rx.CancelTimers();
     Simulator::Destroy();
+}
+
+void TestTrimSerialization()
+{
+    auto sw = CreateObject<DcbTrafficControl>();
+    for (bool vxlan : {false, true})
+    {
+        auto p = Create<Packet>(4096);
+        UetHeader h;
+        h.SetPacketType(UetHeader::DATA);
+        h.SetPayloadBytes(4096);
+        h.SetCsigDelayNs(100, false);
+        p->AddHeader(h);
+        UdpHeader innerUdp;
+        innerUdp.SetSourcePort(50000);
+        innerUdp.SetDestinationPort(UetHeader::UET_UDP_PORT);
+        p->AddHeader(innerUdp);
+        const uint16_t origInnerUdpLen = static_cast<uint16_t>(p->GetSize());
+        uint16_t origOuterUdpLen = origInnerUdpLen;
+        if (vxlan)
+        {
+            Ipv4Header innerIp;
+            innerIp.SetProtocol(17);
+            innerIp.SetPayloadSize(p->GetSize());
+            p->AddHeader(innerIp);
+            EthernetHeader eth(false);
+            eth.SetLengthType(0x0800);
+            p->AddHeader(eth);
+            VxlanHeader vx;
+            vx.SetFlags(VxlanHeader::FLAG_I_BIT);
+            vx.SetVni(1001);
+            p->AddHeader(vx);
+            UdpHeader outerUdp;
+            outerUdp.SetSourcePort(40000);
+            outerUdp.SetDestinationPort(VxlanHeader::UDP_DST_PORT);
+            p->AddHeader(outerUdp);
+            origOuterUdpLen = static_cast<uint16_t>(p->GetSize());
+        }
+        UetSwitchMetaTag meta;
+        meta.UpdateMaxDelayNs(100, false);
+        p->AddPacketTag(meta);
+
+        Ipv4Header outerIp;
+        outerIp.SetProtocol(17);
+        outerIp.SetTos((UetHeader::MakeTrimmableDscp(0) << 2) | 2u);
+        outerIp.SetPayloadSize(p->GetSize());
+        auto item = Create<Ipv4QueueDiscItem>(p, Address(), 0x0800, outerIp);
+        auto trimmed = sw->TryTrimPacket(item, 7, true);
+        Check(trimmed != nullptr, vxlan ? "VXLAN TryTrimPacket succeeds" : "bare TryTrimPacket succeeds");
+
+        // Post-trim hop must freeze CSIG and leave original UDP length untouched (UE 1.1 §4.1.3, §4.2.4.1.8)
+        sw->UpdateInbandCsig(trimmed->GetPacket(), 9000);
+
+        const uint32_t expectedL4 = vxlan ? 102u : 52u;
+        const uint32_t expectedIpTotal = 20u + expectedL4;
+        trimmed->AddHeader();
+        Ptr<Packet> wire = trimmed->GetPacket();
+        std::vector<uint8_t> raw(wire->GetSize(), 0);
+        wire->CopyData(raw.data(), raw.size());
+        auto rd16 = [&](size_t off) -> uint16_t {
+            return static_cast<uint16_t>((uint16_t(raw[off]) << 8) | raw[off + 1]);
+        };
+        const uint16_t wireIpTotal = rd16(2);
+        const uint16_t wireOuterUdpLen = rd16(20 + 4);
+        const uint16_t wireInnerUdpLen = vxlan ? rd16(20 + 8 + 8 + 14 + 20 + 4) : wireOuterUdpLen;
+
+        UetSwitchMetaTag afterMeta;
+        bool hasMeta = wire->PeekPacketTag(afterMeta);
+        // Also parse serialized UetHeader directly from trimmed wire packet
+        Ptr<Packet> parsePkt = wire->Copy();
+        Ipv4Header parsedOuterIp;
+        parsePkt->RemoveHeader(parsedOuterIp);
+        UdpHeader parsedOuterUdp;
+        parsePkt->RemoveHeader(parsedOuterUdp);
+        if (vxlan)
+        {
+            VxlanHeader pv;
+            EthernetHeader pe(false);
+            Ipv4Header pi;
+            UdpHeader pu;
+            parsePkt->RemoveHeader(pv);
+            parsePkt->RemoveHeader(pe);
+            parsePkt->RemoveHeader(pi);
+            parsePkt->RemoveHeader(pu);
+        }
+        UetHeader parsedUet;
+        parsePkt->RemoveHeader(parsedUet);
+
+        Check(raw.size() == expectedIpTotal && wireIpTotal == expectedIpTotal &&
+                  parsedOuterIp.GetPayloadSize() == expectedL4,
+              vxlan ? "VXLAN trimmed outer IPv4 total length matches wire"
+                    : "bare trimmed outer IPv4 total length matches wire");
+        Check(wireOuterUdpLen == origOuterUdpLen && wireInnerUdpLen == origInnerUdpLen,
+              vxlan ? "VXLAN trimmed UDP lengths preserved" : "bare trimmed UDP length preserved");
+        Check(hasMeta && afterMeta.IsTrimmed() && afterMeta.GetCsigMaxDelayNs() == 100 &&
+                  parsedUet.GetCsigDelayNs() == 100,
+              vxlan ? "VXLAN trimmed CSIG frozen across later hops"
+                    : "bare trimmed CSIG frozen across later hops");
+    }
+}
+
+void TestTrimEcnSuppression()
+{
+    static GlobalValue g_qlenInterval("qlengthRecordInterval",
+                                      "test",
+                                      StringValue("20us"),
+                                      MakeStringChecker());
+    auto q = CreateObject<FifoQueueDiscEcn>();
+    q->SetAttribute("EcnKMin", QueueSizeValue(QueueSize("0B")));
+    q->SetAttribute("EcnKMax", QueueSizeValue(QueueSize("1B")));
+    q->SetAttribute("EcnPMax", DoubleValue(1.0));
+    q->AddInternalQueue(CreateObjectWithAttributes<DropTailQueue<QueueDiscItem>>(
+        "MaxSize", QueueSizeValue(QueueSize("64MiB"))));
+    q->Initialize();
+
+    auto makeItem = [](uint8_t dscp, bool withTrimTag) {
+        auto p = Create<Packet>(256);
+        if (withTrimTag)
+        {
+            UetSwitchMetaTag m;
+            m.SetTrimmed(false);
+            p->AddPacketTag(m);
+        }
+        Ipv4Header ip;
+        ip.SetProtocol(17);
+        ip.SetTos(static_cast<uint8_t>((dscp << 2) | 2u)); // ECT(0)
+        ip.SetPayloadSize(p->GetSize());
+        return Create<Ipv4QueueDiscItem>(p, Address(), 0x0800, ip);
+    };
+
+    // Enqueue all 3 so queue depth is strictly above EcnKMax when dequeuing each
+    q->Enqueue(makeItem(UetHeader::MakeTrimmableDscp(0), false)); // untrimmed -> must mark CE
+    q->Enqueue(makeItem(UetHeader::MakeTrimmedDscp(7, false), false)); // trimmed DSCP only -> no CE
+    q->Enqueue(makeItem(0, true)); // trimmed tag -> no CE
+    q->Enqueue(makeItem(0, false)); // spacer so 3rd item also sees non-empty queue
+
+    auto d1 = DynamicCast<Ipv4QueueDiscItem>(q->Dequeue());
+    auto d2 = DynamicCast<Ipv4QueueDiscItem>(q->Dequeue());
+    auto d3 = DynamicCast<Ipv4QueueDiscItem>(q->Dequeue());
+    Check(d1 && d1->GetHeader().GetEcn() == Ipv4Header::ECN_CE, "untrimmed ECT packet marked CE");
+    Check(d2 && d2->GetHeader().GetEcn() == Ipv4Header::ECN_ECT0,
+          "trimmed DSCP packet excluded from switch ECN (UE 1.1 §4.1.1)");
+    Check(d3 && d3->GetHeader().GetEcn() == Ipv4Header::ECN_ECT0,
+          "trimmed metadata packet excluded from switch ECN (UE 1.1 §4.1.1)");
+    q->Dispose();
+}
+
+void TestCreditBatchCadence()
+{
+    auto runArrivalStream = [](bool fixedBatch) {
+        UetRcccReceiverConfig cfg;
+        cfg.linkSpeedBps = 800000000000ULL;
+        cfg.mtuBytes = 4188u;
+        cfg.kBatchMtu = 4u;
+        cfg.creditRate = 1.0;
+        cfg.fixedBatchCadence = fixedBatch;
+        UetRcccReceiver rx(cfg);
+        rx.SetSendCreditCpCallback([](Ipv4Address, uint32_t, uint8_t, uint64_t) {});
+        // 16 packets arriving every 43 ns (slightly slower than 41.88 ns nominal, modeling VXLAN wire)
+        for (uint32_t i = 1; i <= 16; ++i)
+        {
+            Simulator::Schedule(NanoSeconds((i - 1) * 43ULL), [&rx, i]() {
+                rx.OnRx(Ipv4Address("10.0.0.1"), 1, 0, 4188ULL * i, false);
+            });
+        }
+        Simulator::Stop(MicroSeconds(2));
+        Simulator::Run();
+        uint64_t cps = rx.GetCreditCpSentCount();
+        rx.CancelTimers();
+        Simulator::Destroy();
+        return cps;
+    };
+    const uint64_t fixedCps = runArrivalStream(true);
+    const uint64_t legacyCps = runArrivalStream(false);
+    Check(legacyCps == 16 && fixedCps <= 6,
+          "k*MTU fixed cadence coalesces wire-paced arrivals into batched Credit CPs");
+}
+
+void TestTcpRateLinuxAckElapsedOrder()
+{
+    auto runSeq = [](bool fixOrder) {
+        auto rateOps = CreateObject<TcpRateLinux>();
+        rateOps->SetAttribute("FixAckElapsedOrder", BooleanValue(fixOrder));
+        TcpTxItem skb1;
+        skb1.m_packet = Create<Packet>(4000);
+        skb1.m_lastSent = MicroSeconds(0);
+        TcpTxItem skb2;
+        skb2.m_packet = Create<Packet>(4000);
+        Time observedAckElapsed;
+        Simulator::Schedule(MicroSeconds(0), [&]() { rateOps->SkbSent(&skb1, true); });
+        Simulator::Schedule(MicroSeconds(10), [&]() {
+            rateOps->SkbDelivered(&skb1);
+            rateOps->GenerateSample(4000, 0, false, 4000, MicroSeconds(8));
+        });
+        Simulator::Schedule(MicroSeconds(60), [&]() {
+            skb2.m_lastSent = MicroSeconds(60);
+            rateOps->SkbSent(&skb2, true); // fresh transmission after idle gap
+        });
+        Simulator::Schedule(MicroSeconds(70), [&]() {
+            rateOps->SkbDelivered(&skb2);
+            const auto& sample = rateOps->GenerateSample(4000, 0, false, 4000, MicroSeconds(8));
+            observedAckElapsed = sample.m_ackElapsed;
+        });
+        Simulator::Run();
+        Simulator::Destroy();
+        return observedAckElapsed;
+    };
+    Check(runSeq(true) == MicroSeconds(10),
+          "TcpRateLinux FixAckElapsedOrder=true uses current packet m_deliveredTime");
+    Check(runSeq(false) == MicroSeconds(70),
+          "TcpRateLinux FixAckElapsedOrder=false reproduces legacy ns-3.40 behavior");
 }
 
 void TestAppend()
@@ -383,6 +606,10 @@ int main()
     TestVxlanDscp();
     TestTrimIgnore();
     TestExpiredRemainder();
+    TestTrimSerialization();
+    TestTrimEcnSuppression();
+    TestCreditBatchCadence();
+    TestTcpRateLinuxAckElapsedOrder();
     TestAppend();
     TestPacing();
     TestRateChange();

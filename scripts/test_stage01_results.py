@@ -95,6 +95,11 @@ def verify_stage1(root):
             matched["outputFile"] = cfg["outputFile"]
             matched["jakiroConfig"]["markUetEcn"] = False
             check(matched == cfg and not int(row["lb_invalid_switch"]), name)
+        if name.startswith("stress_earlytrim512k_"):
+            matched = deepcopy(configs[name.replace("stress_earlytrim512k_", "diag_")])
+            matched["outputFile"] = cfg["outputFile"]
+            matched["uetSwitchConfig"]["trimThreshBytes"] = 524288
+            check(matched == cfg, name + " early-trim paired control")
         if name in ("smoke_nscc_standalone", "smoke_nscc_rccc_joint"):
             matched = deepcopy(configs["smoke_rccc_matched"])
             matched["outputFile"] = cfg["outputFile"]

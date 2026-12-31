@@ -133,6 +133,7 @@ struct UetRcccReceiverConfig
     double creditRate{1.0};              // UE 1.1 §3.6.14.7 global variable in (0, 1]
     bool enableIdlePreCredit{false};     // Optional UE 1.1 idle sender pre-crediting
     bool quantize256B{true};
+    bool fixedBatchCadence{true};        // UE 1.1 §3.6.14.6: tick every k*MTU/(linkspeed*credit_rate)
 };
 
 /**

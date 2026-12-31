@@ -17,6 +17,7 @@
  */
 #include "tcp-rate-ops.h"
 
+#include "ns3/boolean.h"
 #include "ns3/log.h"
 #include "ns3/simulator.h"
 
@@ -42,6 +43,13 @@ TcpRateLinux::GetTypeId()
         TypeId("ns3::TcpRateLinux")
             .SetParent<TcpRateOps>()
             .SetGroupName("Internet")
+            .AddConstructor<TcpRateLinux>()
+            .AddAttribute("FixAckElapsedOrder",
+                          "Compute m_ackElapsed after updating m_priorTime in SkbDelivered "
+                          "(aligns with Linux tcp_rate.c; set false for legacy ns-3.40 behavior)",
+                          BooleanValue(true),
+                          MakeBooleanAccessor(&TcpRateLinux::m_fixAckElapsedOrder),
+                          MakeBooleanChecker())
             .AddTraceSource("TcpRateUpdated",
                             "Tcp rate information has been updated",
                             MakeTraceSourceAccessor(&TcpRateLinux::m_rateTrace),
@@ -183,9 +191,18 @@ TcpRateLinux::SkbDelivered(TcpTxItem* skb)
 
     if (m_rateSample.m_priorDelivered == 0 || skbInfo.m_delivered > m_rateSample.m_priorDelivered)
     {
-        m_rateSample.m_ackElapsed = Simulator::Now() - m_rateSample.m_priorTime;
-        m_rateSample.m_priorDelivered = skbInfo.m_delivered;
-        m_rateSample.m_priorTime = skbInfo.m_deliveredTime;
+        if (m_fixAckElapsedOrder)
+        {
+            m_rateSample.m_priorDelivered = skbInfo.m_delivered;
+            m_rateSample.m_priorTime = skbInfo.m_deliveredTime;
+            m_rateSample.m_ackElapsed = Simulator::Now() - m_rateSample.m_priorTime;
+        }
+        else
+        {
+            m_rateSample.m_ackElapsed = Simulator::Now() - m_rateSample.m_priorTime;
+            m_rateSample.m_priorDelivered = skbInfo.m_delivered;
+            m_rateSample.m_priorTime = skbInfo.m_deliveredTime;
+        }
         m_rateSample.m_isAppLimited = skbInfo.m_isAppLimited;
         m_rateSample.m_sendElapsed = skb->GetLastSent() - skbInfo.m_firstSent;
 

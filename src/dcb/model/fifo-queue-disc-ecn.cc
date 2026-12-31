@@ -120,8 +120,14 @@ FifoQueueDiscEcn::DoDequeue()
     bool ecnMarked = false;
     const bool aboveThreshold = ipv4Item && CheckShouldMarkECN(ipv4Item);
     UetSwitchMetaTag data;
-    const bool suppress = aboveThreshold && ipv4Item->GetPacket()->PeekPacketTag(data) &&
-                          data.suppressEcn;
+    // UE 1.1 §4.1.1: switches should not add new ECN marks to already-trimmed packets.
+    const bool isTrimmedDscp =
+        aboveThreshold &&
+        UetHeader::IsDscpTrimmed(static_cast<uint8_t>(ipv4Item->GetHeader().GetTos() >> 2));
+    const bool suppress = aboveThreshold &&
+                          (isTrimmedDscp ||
+                           (ipv4Item->GetPacket()->PeekPacketTag(data) &&
+                            (data.suppressEcn || data.IsTrimmed())));
     if (aboveThreshold && !suppress && ipv4Item->GetHeader().GetEcn() != Ipv4Header::ECN_CE &&
         ipv4Item->Mark())
     {

@@ -236,6 +236,7 @@ class UetL4Protocol : public UdpBasedL4Protocol
     uint8_t m_controlPriority{7u};
     bool m_nsccUseCsig{true};
     bool m_enableIdlePreCredit{false};
+    bool m_fixedBatchCreditCadence{true};
     DataRate m_rcccLinkRate{DataRate("0bps")};
 
     // CCC_ID is 8 bits, local to a pair of FEPs (UE 1.1 §3.6.14.1).

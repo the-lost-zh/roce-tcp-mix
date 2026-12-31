@@ -609,9 +609,15 @@ UetRcccReceiver::OnCreditTimer()
 
     // Charge the service interval even when the last sender goes idle.
     // Carry fractional ps instead of rounding each small-MTU grant to whole ns.
+    // UE 1.1 §3.6.14.6: credit_timer ticks once every k * MTU / (linkspeed * credit_rate).
     if (grantedBytes)
     {
-        unsigned __int128 cost = static_cast<unsigned __int128>(grantedBytes) *
+        uint64_t chargeBytes = m_cfg.fixedBatchCadence ? batchBytes : grantedBytes;
+        if (m_cfg.fixedBatchCadence && m_cfg.quantize256B)
+        {
+            chargeBytes = ((chargeBytes + 255ULL) >> 8) << 8;
+        }
+        unsigned __int128 cost = static_cast<unsigned __int128>(chargeBytes) *
                                  8000000000000ULL + m_serviceRemainder;
         uint64_t servicePs = cost / m_rateBps;
         m_serviceRemainder = cost % m_rateBps;
