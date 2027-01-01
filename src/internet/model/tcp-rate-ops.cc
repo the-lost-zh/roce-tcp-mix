@@ -46,9 +46,15 @@ TcpRateLinux::GetTypeId()
             .AddConstructor<TcpRateLinux>()
             .AddAttribute("FixAckElapsedOrder",
                           "Compute m_ackElapsed after updating m_priorTime in SkbDelivered "
-                          "(aligns with Linux tcp_rate.c; set false for legacy ns-3.40 behavior)",
-                          BooleanValue(true),
+                          "(aligns with Linux tcp_rate.c; default false preserves stock ns-3.40)",
+                          BooleanValue(false),
                           MakeBooleanAccessor(&TcpRateLinux::m_fixAckElapsedOrder),
+                          MakeBooleanChecker())
+            .AddAttribute("ResetInvalidDeliveryRate",
+                          "Clear stale m_deliveryRate when GenerateSample returns an invalid "
+                          "sample or evaluates a new valid sample (default false preserves stock ns-3.40)",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&TcpRateLinux::m_resetInvalidDeliveryRate),
                           MakeBooleanChecker())
             .AddTraceSource("TcpRateUpdated",
                             "Tcp rate information has been updated",
@@ -82,6 +88,10 @@ TcpRateLinux::GenerateSample(uint32_t delivered,
     m_rateSample.m_ackedSacked = delivered; /* freshly ACKed or SACKed */
     m_rateSample.m_bytesLoss = lost;        /* freshly marked lost */
     m_rateSample.m_priorInFlight = priorInFlight;
+    if (m_resetInvalidDeliveryRate)
+    {
+        m_rateSample.m_deliveryRate = DataRate(0);
+    }
 
     /* Return an invalid sample if no timing information is available or
      * in recovery from loss with SACK reneging. Rate samples taken during
@@ -124,8 +134,21 @@ TcpRateLinux::GenerateSample(uint32_t delivered,
         NS_LOG_INFO("Sampling interval is invalid");
         m_rateSample.m_interval = Seconds(0);
         m_rateSample.m_priorTime = Seconds(0); // To make rate sample invalid
+        if (m_resetInvalidDeliveryRate)
+        {
+            m_rateSample.m_delivered = -1;
+            m_rateSample.m_deliveryRate = DataRate(0);
+        }
         m_rateSampleTrace(m_rateSample);
         return m_rateSample;
+    }
+
+    if (m_resetInvalidDeliveryRate)
+    {
+        m_rateSample.m_deliveryRate =
+            (m_rateSample.m_delivered > 0)
+                ? DataRate(m_rateSample.m_delivered * 8.0 / m_rateSample.m_interval.GetSeconds())
+                : DataRate(0);
     }
 
     /* Record the last non-app-limited or the highest app-limited bw */

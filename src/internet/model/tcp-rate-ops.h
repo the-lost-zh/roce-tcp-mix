@@ -249,7 +249,8 @@ class TcpRateLinux : public TcpRateOps
     // Rate sample related variables
     TcpRateConnection m_rate;   //!< Rate information
     TcpRateSample m_rateSample; //!< Rate sample (continuously updated)
-    bool m_fixAckElapsedOrder{true}; //!< Upstream ns-3.40 bugfix: compute ackElapsed after updating m_priorTime
+    bool m_fixAckElapsedOrder{false};     //!< Upstream ns-3.40 bugfix: compute ackElapsed after updating m_priorTime (default false = stock ns-3.40)
+    bool m_resetInvalidDeliveryRate{false}; //!< Upstream ns-3.40 bugfix: reset stale m_deliveryRate on invalid/reused rate samples (default false = stock ns-3.40)
 
     TracedCallback<const TcpRateConnection&> m_rateTrace;   //!< Rate trace
     TracedCallback<const TcpRateSample&> m_rateSampleTrace; //!< Rate Sample trace

@@ -37,12 +37,17 @@
       "EnablePacing": false,
       "MaxPacingRate": "3200Gbps"
     },
+    "TcpRateLinux": {
+      "FixAckElapsedOrder": true,
+      "ResetInvalidDeliveryRate": true
+    },
     "UetL4Protocol": {
       "CcMode": "RCCC",
       "Delivery": "ROD",
       "MtuBytes": 4096,
       "BaseRtt": "12us",
       "CreditBatchK": 4,
+      "FixedBatchCreditCadence": true,
       "CreditRate": 1.0,
       "EnableTrimDscp": true,
       "QuantizeCredit256B": true,

@@ -84,12 +84,18 @@ def base_config(
                 "EnablePacing": (tcp_cc == "ns3::TcpBbr"),
                 "MaxPacingRate": "3200Gbps",
             },
+            "TcpRateLinux": {
+                # Explicit simulator sampler flags (C++ defaults remain false for stock ns-3.40)
+                "FixAckElapsedOrder": True,
+                "ResetInvalidDeliveryRate": True,
+            },
             "UetL4Protocol": {
                 "CcMode": cc_mode,
                 "Delivery": "RUD",
                 "MtuBytes": mtu,
                 "BaseRtt": "12us",
                 "CreditBatchK": credit_batch_k,
+                "FixedBatchCreditCadence": True,
                 "CreditRate": 1.0,
                 "EnableTrimDscp": enable_trim,
                 "QuantizeCredit256B": True,
@@ -455,7 +461,7 @@ def build_all_cases():
             tcp_cc=tcp_cc,
             enable_dhtb=en_dhtb,
             enable_trim=True,
-            # UE 1.1 §4.1: standard switch trims only upon buffer admission failure (MMU overflow).
+            # UE 1.1 §4.1: Trim on MMU buffer admission failure (fixed 512 KiB queue threshold paired separately).
             trim_thresh_bytes=0,
             enable_csig=True,
             csig_quantized=False,
@@ -502,16 +508,24 @@ def build_all_cases():
             c["jakiroConfig"]["markUetEcn"] = False
     c = clone("diag_grpB_m1_rccc_cubic","control_single_port","Control_SinglePort")
     c["defaultConfig"]["UetL4Protocol"]["LbEntropyCount"] = 1
-    # Early-Trim (512 KiB) extreme stress controls: paired against standard UE 1.1 §4.1 MMU-overflow Trim
+    # Fixed queue-threshold Trim (512 KiB) paired against MMU buffer-admission Trim (0)
     for src in (
         "diag_grpA_m2_rccc_cubic",
         "diag_grpA_m2_rccc_bbr",
         "diag_grpB_m2_rccc_cubic",
         "diag_grpB_m2_rccc_bbr",
     ):
-        stress_name = src.replace("diag_", "stress_earlytrim512k_")
-        c = clone(src, stress_name, "Stress_EarlyTrim512K")
+        thresh_name = src.replace("diag_", "diag_thresh512k_")
+        c = clone(src, thresh_name, "FixedThresh512K")
         c["uetSwitchConfig"]["trimThreshBytes"] = 524288
+    # Stock ns-3.40 TcpRateLinux paired controls (explicitly disables simulator sampler fixes)
+    for src, ctrl_name in (
+        ("diag_grpB_m2_rccc_bbr", "control_stockns3_m2_rccc_bbr"),
+        ("diag_thresh512k_grpB_m2_rccc_bbr", "control_stockns3_thresh512k_m2_rccc_bbr"),
+    ):
+        c = clone(src, ctrl_name, "Control_StockNs3Rate")
+        c["defaultConfig"]["TcpRateLinux"]["FixAckElapsedOrder"] = False
+        c["defaultConfig"]["TcpRateLinux"]["ResetInvalidDeliveryRate"] = False
     return cases
 
 
@@ -730,8 +744,8 @@ def generate_plots(rows, ts_rows):
         ax.legend(fontsize=8, loc="upper right")
 
     plot_ts(axes[0, 0], "diag_grpB_m1_nsccrccc_cubic", "Mode 1: Naive Jakiro + NSCC+RCCC vs Cubic")
-    plot_ts(axes[0, 1], "diag_grpB_m2_rccc_bbr", "Mode 2 (UE 1.1 MMU Trim): Naive Jakiro + RCCC vs BBR")
-    plot_ts(axes[1, 0], "stress_earlytrim512k_grpB_m2_rccc_bbr", "Mode 2 (Early Trim 512KiB Stress): Naive Jakiro + RCCC vs BBR")
+    plot_ts(axes[0, 1], "diag_grpB_m2_rccc_bbr", "Mode 2 (MMU-Admission Trim): Naive Jakiro + RCCC vs BBR")
+    plot_ts(axes[1, 0], "diag_thresh512k_grpB_m2_rccc_bbr", "Mode 2 (Fixed 512KiB Threshold Trim): Naive Jakiro + RCCC vs BBR")
 
     # Bottom-right: Valid vs Invalid LB Entropy Switches across Group A vs Group B
     ax = axes[1, 1]

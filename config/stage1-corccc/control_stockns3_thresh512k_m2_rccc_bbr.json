@@ -3,7 +3,7 @@
     "topo": "config/topo/spine-leaf222.txt"
   },
   "outputFile": {
-    "resultFile": "output/stage1-uet/stress_earlytrim512k_grpA_m2_rccc_cubic.json"
+    "resultFile": "output/stage1-uet/control_stockns3_thresh512k_m2_rccc_bbr.json"
   },
   "runtimeConfig": {
     "seed": 42,
@@ -15,7 +15,7 @@
       "RandomEcmpRouting": "PerFlow"
     },
     "TcpL4Protocol": {
-      "SocketType": "ns3::TcpCubic"
+      "SocketType": "ns3::TcpBbr"
     },
     "TcpSocket": {
       "DelAckCount": 1,
@@ -34,8 +34,12 @@
       "UseEcn": "Off"
     },
     "TcpSocketState": {
-      "EnablePacing": false,
+      "EnablePacing": true,
       "MaxPacingRate": "3200Gbps"
+    },
+    "TcpRateLinux": {
+      "FixAckElapsedOrder": false,
+      "ResetInvalidDeliveryRate": false
     },
     "UetL4Protocol": {
       "CcMode": "RCCC",
@@ -43,6 +47,7 @@
       "MtuBytes": 4096,
       "BaseRtt": "12us",
       "CreditBatchK": 4,
+      "FixedBatchCreditCadence": true,
       "CreditRate": 1.0,
       "EnableTrimDscp": true,
       "QuantizeCredit256B": true,
@@ -74,7 +79,7 @@
   "jakiroConfig": {
     "enabled": true,
     "enableM1Vxlan": true,
-    "enableM2Dhtb": false,
+    "enableM2Dhtb": true,
     "enableM3Rcft": false,
     "enableM4SgNft": false,
     "preserveSwitchEcnConfig": true,

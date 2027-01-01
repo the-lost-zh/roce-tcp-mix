@@ -28,6 +28,7 @@
 #include "ns3/global-value.h"
 #include "ns3/jakiro-micro-tracer.h"
 #include "ns3/uet-header.h"
+#include "ns3/vxlan-header.h"
 #include "ns3/simulator.h"
 #include "ns3/string.h"
 
@@ -109,6 +110,61 @@ FifoQueueDiscEcn::DoEnqueue(Ptr<QueueDiscItem> item)
     return retval;
 }
 
+namespace
+{
+bool
+IsUetTrimmedPacketByWire(const Ipv4Header& outerIp, const Ptr<const Packet>& l4Pkt)
+{
+    if (!l4Pkt || outerIp.GetProtocol() != 17u)
+    {
+        return false;
+    }
+    const uint8_t dscp = static_cast<uint8_t>(outerIp.GetTos() >> 2);
+    if (!UetHeader::IsDscpTrimmed(dscp))
+    {
+        return false;
+    }
+    const uint32_t pktLen = l4Pkt->GetSize();
+    if (pktLen < 8u)
+    {
+        return false;
+    }
+    uint8_t buf[96];
+    const uint32_t copyLen = std::min<uint32_t>(pktLen, sizeof(buf));
+    l4Pkt->CopyData(buf, copyLen);
+    const uint16_t outerDstPort = static_cast<uint16_t>((uint16_t(buf[2]) << 8) | buf[3]);
+    if (outerDstPort == UetHeader::UET_UDP_PORT)
+    {
+        return true;
+    }
+    if (outerDstPort == VxlanHeader::UDP_DST_PORT && copyLen >= 58u)
+    {
+        // Outer UDP(8) + VXLAN(8) + Inner Eth(14): EthType at offset 28..29
+        const uint16_t ethType = static_cast<uint16_t>((uint16_t(buf[28]) << 8) | buf[29]);
+        if (ethType != 0x0800u)
+        {
+            return false;
+        }
+        const uint32_t innerIpOff = 30u;
+        const uint8_t innerVer = (buf[innerIpOff] >> 4) & 0x0Fu;
+        const uint32_t innerIhl = static_cast<uint32_t>(buf[innerIpOff] & 0x0Fu) * 4u;
+        if (innerVer != 4u || innerIhl < 20u || copyLen < innerIpOff + innerIhl + 8u)
+        {
+            return false;
+        }
+        if (buf[innerIpOff + 9u] != 17u)
+        {
+            return false;
+        }
+        const uint32_t innerUdpOff = innerIpOff + innerIhl;
+        const uint16_t innerDstPort =
+            static_cast<uint16_t>((uint16_t(buf[innerUdpOff + 2u]) << 8) | buf[innerUdpOff + 3u]);
+        return innerDstPort == UetHeader::UET_UDP_PORT;
+    }
+    return false;
+}
+} // namespace
+
 Ptr<QueueDiscItem>
 FifoQueueDiscEcn::DoDequeue()
 {
@@ -120,14 +176,14 @@ FifoQueueDiscEcn::DoDequeue()
     bool ecnMarked = false;
     const bool aboveThreshold = ipv4Item && CheckShouldMarkECN(ipv4Item);
     UetSwitchMetaTag data;
-    // UE 1.1 §4.1.1: switches should not add new ECN marks to already-trimmed packets.
-    const bool isTrimmedDscp =
+    // UE 1.1 §4.1.1: switches should not add new ECN marks to already-trimmed UET packets.
+    // Restrict DSCP matching to UDP/UET (bare or VXLAN-encapsulated) so plain TCP DSCP 48..63 is never skipped.
+    const bool hasMetaTag = aboveThreshold && ipv4Item->GetPacket()->PeekPacketTag(data);
+    const bool isTrimmedUet =
         aboveThreshold &&
-        UetHeader::IsDscpTrimmed(static_cast<uint8_t>(ipv4Item->GetHeader().GetTos() >> 2));
-    const bool suppress = aboveThreshold &&
-                          (isTrimmedDscp ||
-                           (ipv4Item->GetPacket()->PeekPacketTag(data) &&
-                            (data.suppressEcn || data.IsTrimmed())));
+        ((hasMetaTag && data.IsTrimmed()) ||
+         IsUetTrimmedPacketByWire(ipv4Item->GetHeader(), ipv4Item->GetPacket()));
+    const bool suppress = aboveThreshold && ((hasMetaTag && data.suppressEcn) || isTrimmedUet);
     if (aboveThreshold && !suppress && ipv4Item->GetHeader().GetEcn() != Ipv4Header::ECN_CE &&
         ipv4Item->Mark())
     {

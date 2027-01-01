@@ -95,11 +95,33 @@ def verify_stage1(root):
             matched["outputFile"] = cfg["outputFile"]
             matched["jakiroConfig"]["markUetEcn"] = False
             check(matched == cfg and not int(row["lb_invalid_switch"]), name)
-        if name.startswith("stress_earlytrim512k_"):
-            matched = deepcopy(configs[name.replace("stress_earlytrim512k_", "diag_")])
+        if name.startswith("diag_thresh512k_"):
+            matched = deepcopy(configs[name.replace("diag_thresh512k_", "diag_")])
             matched["outputFile"] = cfg["outputFile"]
             matched["uetSwitchConfig"]["trimThreshBytes"] = 524288
-            check(matched == cfg, name + " early-trim paired control")
+            check(matched == cfg, name + " fixed-threshold paired control")
+        if name == "control_stockns3_m2_rccc_bbr":
+            matched = deepcopy(configs["diag_grpB_m2_rccc_bbr"])
+            matched["outputFile"] = cfg["outputFile"]
+            matched["defaultConfig"]["TcpRateLinux"] = {
+                "FixAckElapsedOrder": False,
+                "ResetInvalidDeliveryRate": False,
+            }
+            check(matched == cfg, name + " stock-ns3 paired control")
+        if name == "control_stockns3_thresh512k_m2_rccc_bbr":
+            matched = deepcopy(configs["diag_thresh512k_grpB_m2_rccc_bbr"])
+            matched["outputFile"] = cfg["outputFile"]
+            matched["defaultConfig"]["TcpRateLinux"] = {
+                "FixAckElapsedOrder": False,
+                "ResetInvalidDeliveryRate": False,
+            }
+            check(matched == cfg, name + " stock-ns3 thresh512k paired control")
+        # Require explicit recording of simulator sampler & credit cadence flags in every Stage 1 config
+        check("TcpRateLinux" in cfg["defaultConfig"] and
+              "FixAckElapsedOrder" in cfg["defaultConfig"]["TcpRateLinux"] and
+              "ResetInvalidDeliveryRate" in cfg["defaultConfig"]["TcpRateLinux"] and
+              "FixedBatchCreditCadence" in cfg["defaultConfig"]["UetL4Protocol"],
+              name + " explicit sampler/cadence flags")
         if name in ("smoke_nscc_standalone", "smoke_nscc_rccc_joint"):
             matched = deepcopy(configs["smoke_rccc_matched"])
             matched["outputFile"] = cfg["outputFile"]

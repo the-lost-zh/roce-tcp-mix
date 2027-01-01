@@ -3,7 +3,7 @@
     "topo": "config/topo/spine-leaf222.txt"
   },
   "outputFile": {
-    "resultFile": "output/stage1-uet/stress_earlytrim512k_grpB_m2_rccc_bbr.json"
+    "resultFile": "output/stage1-uet/diag_thresh512k_grpB_m2_rccc_bbr.json"
   },
   "runtimeConfig": {
     "seed": 42,
@@ -37,12 +37,17 @@
       "EnablePacing": true,
       "MaxPacingRate": "3200Gbps"
     },
+    "TcpRateLinux": {
+      "FixAckElapsedOrder": true,
+      "ResetInvalidDeliveryRate": true
+    },
     "UetL4Protocol": {
       "CcMode": "RCCC",
       "Delivery": "RUD",
       "MtuBytes": 4096,
       "BaseRtt": "12us",
       "CreditBatchK": 4,
+      "FixedBatchCreditCadence": true,
       "CreditRate": 1.0,
       "EnableTrimDscp": true,
       "QuantizeCredit256B": true,
