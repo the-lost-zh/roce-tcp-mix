@@ -13,7 +13,7 @@
 | Stage 4 | 未启动 | 全规模、鲁棒性及超卖矩阵待后续评审 |
 
 
-诊断通过表示运行数据有效，基线仍存在饥饿、丢包和带宽波动。本文的数字替代旧版结论。历史文档、工作区快照及结果备份位于 `output/review-s01-ihgQyShn/before/`。
+诊断通过表示运行数据有效，基线仍存在饥饿、丢包和带宽波动。本文的数字替代旧版结论。
 
 ## Stage 0 · Jakiro 基线
 
@@ -108,7 +108,7 @@
 
 ### 2026-12-30 · 边界复核
 
-在上一版代码上复现四个问题，补充 19 项检查。修复后重新构建并复跑 Stage 0、Stage 1 和 10 µs 配对实验。修复前的代码与数据快照在 `output/s01-boundary-73zARvnF/before/`，变化明细在 `output/s01-boundary-73zARvnF/changes.csv`。
+在上一版代码上复现四个问题，补充 19 项检查。修复后重新构建并复跑 Stage 0、Stage 1 和 10 µs 配对实验（历史中间快照目录已于仓库清理时移除，代码差异由 Git 历史完整保留）。
 
 | 问题 | 修复及复验 |
 | --- | --- |
@@ -218,7 +218,7 @@ python3 scripts/stage0_eval.py export-configs
 python3 scripts/stage0_eval.py suite --jobs 20
 python3 scripts/test_stage1_state.py
 python3 scripts/stage1_eval.py --jobs 24
-python3 scripts/test_stage01_results.py --reference-stage0 output/review-s01-ihgQyShn/before/stage0-baseline
+python3 scripts/test_stage01_results.py
 python3 scripts/stage1_sampling.py --jobs 8
 ```
 

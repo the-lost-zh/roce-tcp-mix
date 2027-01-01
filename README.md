@@ -2,7 +2,7 @@
 
 本仓库基于开源数据中心网络仿真器 **OSCAR**（NSDI '26，构建于 `ns-3.40` / PrioPlus EuroSys '25 之上），完整实现了字节跳动 **Jakiro**（*ByteDance Jakiro: Enabling RDMA and TCP over Virtual Private Cloud*, **ACM SIGCOMM 2025**）的宿主机统一虚拟交换（vSwitch）软件数据面原型与论文核心实验复现套件。
 
-所有新增逻辑均由独立的模块化配置开关控制：当关闭 `jakiroConfig.enabled` 时，系统 **100% 退回原版 OSCAR / ns-3.40 Baseline**，对原有协议栈与实验零侵入。完整架构映射与设计细节请参阅 [DESIGN.md](./DESIGN.md)。
+所有新增逻辑均由独立的模块化配置开关控制：当关闭 `jakiroConfig.enabled` 时，系统 **100% 退回原版 OSCAR / ns-3.40 Baseline**，对原有协议栈与实验零侵入。Jakiro 复现架构映射请参阅 [DESIGN（复现jakiro）.md](./DESIGN（复现jakiro）.md)；当前 `feat/jakiro` 分支上正在推进的 **800Gbps / 1.6Tbps CoRCCC（UET RCCC + TCP 混跑协同控制）** 设计与阶段进展请参阅 [DESIGN(CORCCC).md](./DESIGN(CORCCC).md) 与 [PROGRESS.md](./PROGRESS.md)。
 
 ---
 
@@ -69,8 +69,8 @@ python3 scripts/plot_jakiro.py
 ### 1. Intra-Jakiro 协议间加权公平性：`DHTB` vs `STB`（复现论文 Fig. 4c）
 
 配置 $C^3 = 100\text{ Gbps}$，$w_{\text{RoCEv2}} = 0.6, w_{\text{TCP}} = 0.4$，经历“空闲带宽借用（`80G : 20G`）$\rightarrow$ `10 RC QPs + 10 TCP` 竞争 $\rightarrow$ `10 RC QPs + 100 TCP` 高并发冲击”三阶段：
-- **Jakiro `DHTB`**：在 `10 RC QPs + 10 TCP` 与 `10 RC QPs + 100 TCP` 高并发冲击下分别稳定收敛于 **`61.87 Gbps : 37.57 Gbps`** 与 **`61.08 Gbps : 40.00 Gbps`**（高度贴合 `60 : 40` 目标配比）；
-- **单桶 `STB` 基线**：TCP 流量抢占共享桶令牌，将无损 RoCEv2 在两阶段分别挤压至 **`6.55 Gbps : 93.19 Gbps`** 与 **`9.89 Gbps : 90.11 Gbps`**（稳态末段低至 **`1.39 Gbps : 98.61 Gbps`**）。
+- **Jakiro `DHTB`**：在 `10 RC QPs + 10 TCP` 与 `10 RC QPs + 100 TCP` 高并发冲击下分别稳定收敛于 **`61.54 Gbps : 37.95 Gbps`** 与 **`61.09 Gbps : 40.01 Gbps`**（高度贴合 `60 : 40` 目标配比）；
+- **单桶 `STB` 基线**：TCP 流量抢占共享桶令牌，将无损 RoCEv2 在两阶段分别挤压至 **`1.52 Gbps : 98.48 Gbps`** 与 **`9.53 Gbps : 90.47 Gbps`**。
 
 ![Intra-Jakiro DHTB vs STB](./docs/figures/fig4c_intra_jakiro_dhtb_vs_stb.png)
 
@@ -113,7 +113,7 @@ python3 scripts/plot_jakiro.py
 | `smoke-m4-proactive.json` | 345,805 | 0 | 0 | 661,265 | 0 | 53,530 | 0 |
 | `smoke-m4-full-upcall.json` | 311,463 | 0 | 0 | 598,282 | 0 | 53,530 | 51,978 |
 
-> **仿真边界说明**：`M1`、`M2`、`M3` 流表准入与老化、`M4` 表项压缩与主动阻断均为 100% 包级协议栈真实闭环行为；物理 RNIC 片上 SRAM QPC Cache 缺失退化（`RnicQpcCacheModel`）与 ARM 慢路径单流重学速率采用 [DESIGN.md](./DESIGN.md) §5.2 中标定的参数化模型，硬件微秒级 ASIC 管线常数与 PCIe Root Complex GDR 瓶颈不在离散事件包级仿真范围内。
+> **仿真边界说明**：`M1`、`M2`、`M3` 流表准入与老化、`M4` 表项压缩与主动阻断均为 100% 包级协议栈真实闭环行为；物理 RNIC 片上 SRAM QPC Cache 缺失退化（`RnicQpcCacheModel`）与 ARM 慢路径单流重学速率采用 [DESIGN（复现jakiro）.md](./DESIGN（复现jakiro）.md) §5.2 中标定的参数化模型，硬件微秒级 ASIC 管线常数与 PCIe Root Complex GDR 瓶颈不在离散事件包级仿真范围内。
 
 ---
 
